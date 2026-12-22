@@ -1,0 +1,225 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+// Get a free hosted Postgres database in seconds: `npx create-db`
+
+generator client {
+  provider = "prisma-client"
+  output   = "../generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum UserRole {
+  fan
+  admin
+
+  @@map("user_role")
+}
+
+enum MatchStatus {
+  live
+  completed
+
+  @@map("match_status")
+}
+
+enum InningsStatus {
+  in_progress
+  completed
+
+  @@map("innings_status")
+}
+
+enum BattingSide {
+  side_a
+  side_b
+
+  @@map("batting_side")
+}
+
+enum DeliveryKind {
+  legal
+  wide
+  no_ball
+
+  @@map("delivery_kind")
+}
+
+enum PredictionBucket {
+  bucket0_5 @map("0-5")
+  bucket6_10 @map("6-10")
+  bucket11_plus @map("11+")
+
+  @@map("prediction_bucket")
+}
+
+enum CommentaryStatus {
+  pending
+  completed
+  failed
+
+  @@map("commentary_status")
+}
+
+model AppUser {
+  id           String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  email        String   @db.Text
+  passwordHash String   @map("password_hash") @db.Text
+  name         String   @db.Text
+  role         UserRole @default(fan)
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  predictions Prediction[]
+  chatMessages ChatMessage[]
+
+  @@map("app_user")
+}
+
+model Player {
+  id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  displayName String   @map("display_name") @db.Text
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  strikerBalls    Ball[] @relation("StrikerBall")
+  nonStrikerBalls Ball[] @relation("NonStrikerBall")
+  bowlerBalls     Ball[] @relation("BowlerBall")
+
+  @@map("player")
+}
+
+model DemoFeedState {
+  id                  String   @id @db.Text
+  lastSeq             BigInt   @default(0) @map("last_seq") @db.BigInt
+  lastCommentarySeq   BigInt   @default(0) @map("last_commentary_seq") @db.BigInt
+  // The composite (id, currentMatchId) -> (demoFeedId, id) foreign key is
+  // intentionally owned by PostgreSQL custom migration SQL. Prisma 7.10.1
+  // cannot express this pointer as a relation with the documented key shape.
+  currentMatchId      String?  @map("current_match_id") @db.Uuid
+  updatedAt           DateTime @default(now()) @map("updated_at") @db.Timestamptz(6)
+
+  matches CricketMatch[] @relation("CricketMatchDemoFeed")
+
+  @@unique([currentMatchId])
+  @@map("demo_feed_state")
+}
+
+model CricketMatch {
+  id                 String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  sideAName          String        @map("side_a_name") @db.Text
+  sideBName          String        @map("side_b_name") @db.Text
+  status             MatchStatus   @default(live)
+  demoFeedId         String?       @map("demo_feed_id") @db.Text
+  lastBallSeq        BigInt        @default(0) @map("last_ball_seq") @db.BigInt
+  lastCommentarySeq  BigInt        @default(0) @map("last_commentary_seq") @db.BigInt
+  createdAt          DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  startedAt          DateTime      @default(now()) @map("started_at") @db.Timestamptz(6)
+  completedAt        DateTime?     @map("completed_at") @db.Timestamptz(6)
+
+  demoFeed       DemoFeedState? @relation("CricketMatchDemoFeed", fields: [demoFeedId], references: [id], onDelete: Restrict)
+  innings        Innings[]
+  balls          Ball[]         @relation("BallMatch")
+  demoBalls      Ball[]         @relation("BallDemoFeed")
+  chatMessages   ChatMessage[]
+
+  @@unique([demoFeedId, id])
+  @@index([status, startedAt])
+  @@map("cricket_match")
+}
+
+model Innings {
+  id           String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  matchId      String        @map("match_id") @db.Uuid
+  inningsNo    Int           @map("innings_no") @db.SmallInt
+  battingSide  BattingSide   @map("batting_side")
+  status       InningsStatus @default(in_progress)
+  runs         Int           @default(0)
+  wickets      Int           @default(0)
+  legalBalls   Int           @default(0) @map("legal_balls")
+  startedAt    DateTime      @default(now()) @map("started_at") @db.Timestamptz(6)
+  completedAt  DateTime?     @map("completed_at") @db.Timestamptz(6)
+
+  match       CricketMatch @relation(fields: [matchId], references: [id], onDelete: Restrict)
+  balls       Ball[]       @relation("BallInnings")
+  predictions Prediction[]
+
+  @@unique([matchId, inningsNo])
+  @@unique([matchId, id])
+  @@map("innings")
+}
+
+model Ball {
+  id                    String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  matchId               String           @map("match_id") @db.Uuid
+  inningsId             String           @map("innings_id") @db.Uuid
+  matchSeq              BigInt           @map("match_seq") @db.BigInt
+  demoFeedId            String?          @map("demo_feed_id") @db.Text
+  demoFeedSeq           BigInt?          @map("demo_feed_seq") @db.BigInt
+  strikerPlayerId       String?          @map("striker_player_id") @db.Uuid
+  nonStrikerPlayerId    String?          @map("non_striker_player_id") @db.Uuid
+  bowlerPlayerId        String?          @map("bowler_player_id") @db.Uuid
+  deliveryKind          DeliveryKind     @map("delivery_kind")
+  batterRuns            Int              @default(0) @map("batter_runs")
+  extraRuns             Int              @default(0) @map("extra_runs")
+  wickets               Int              @default(0) @db.SmallInt
+  deliveredAt           DateTime         @default(now()) @map("delivered_at") @db.Timestamptz(6)
+  commentary            String?          @db.Text
+  commentaryStatus      CommentaryStatus @default(pending) @map("commentary_status")
+  commentarySeq         BigInt?          @map("commentary_seq") @db.BigInt
+  commentaryAttempts    Int              @default(0) @map("commentary_attempts")
+  commentaryNextAttemptAt DateTime       @default(now()) @map("commentary_next_attempt_at") @db.Timestamptz(6)
+
+  match          CricketMatch @relation("BallMatch", fields: [matchId], references: [id], onDelete: Restrict)
+  owningInnings  Innings      @relation("BallInnings", fields: [matchId, inningsId], references: [matchId, id], onDelete: Restrict)
+  demoMatch      CricketMatch? @relation("BallDemoFeed", fields: [demoFeedId, matchId], references: [demoFeedId, id], onDelete: Restrict)
+  strikerPlayer  Player?      @relation("StrikerBall", fields: [strikerPlayerId], references: [id], onDelete: Restrict)
+  nonStrikerPlayer Player?    @relation("NonStrikerBall", fields: [nonStrikerPlayerId], references: [id], onDelete: Restrict)
+  bowlerPlayer   Player?      @relation("BowlerBall", fields: [bowlerPlayerId], references: [id], onDelete: Restrict)
+
+  @@unique([matchId, matchSeq])
+  // The two following unique declarations preserve model-level sequence
+  // awareness. Their exact partial predicates are owned by custom PostgreSQL SQL.
+  @@unique([demoFeedId, commentarySeq])
+  @@unique([matchId, commentarySeq])
+  @@index([inningsId, matchSeq])
+  @@index([strikerPlayerId, deliveredAt])
+  @@index([bowlerPlayerId, deliveredAt])
+  @@map("ball")
+}
+
+model Prediction {
+  id        String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId    String           @map("user_id") @db.Uuid
+  inningsId String           @map("innings_id") @db.Uuid
+  overNo    Int              @map("over_no")
+  bucket    PredictionBucket
+  points    Int?             @db.SmallInt
+  createdAt DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+  scoredAt  DateTime?        @map("scored_at") @db.Timestamptz(6)
+
+  user    AppUser @relation(fields: [userId], references: [id], onDelete: Restrict)
+  innings Innings @relation(fields: [inningsId], references: [id], onDelete: Restrict)
+
+  @@unique([userId, inningsId, overNo])
+  // Prisma 7.10.1 does not declare PostgreSQL INCLUDE (points) metadata.
+  // The exact covering index is owned by custom migration SQL.
+  @@index([inningsId, userId])
+  @@map("prediction")
+}
+
+model ChatMessage {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  matchId   String   @map("match_id") @db.Uuid
+  userId    String   @map("user_id") @db.Uuid
+  text      String   @db.Text
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  match CricketMatch @relation(fields: [matchId], references: [id], onDelete: Restrict)
+  user  AppUser      @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  @@index([matchId, createdAt, id])
+  @@index([userId, createdAt])
+  @@map("chat_message")
+}
