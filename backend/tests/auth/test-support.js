@@ -11,11 +11,16 @@ export function assertLocalTestDatabase() {
 
   const localHosts = new Set(["localhost", "127.0.0.1", "[::1]"]);
   const databaseName = decodeURIComponent(databaseUrl.pathname.slice(1));
+  const hostOverrideParameters = new Set(["host", "hostaddr", "service"]);
+  const hasHostOverrideParameter = [...databaseUrl.searchParams.keys()].some(
+    (parameter) => hostOverrideParameters.has(parameter.toLowerCase()),
+  );
 
   if (
     !["postgres:", "postgresql:"].includes(databaseUrl.protocol) ||
     !localHosts.has(databaseUrl.hostname) ||
-    databaseName !== "krikbuzz_live"
+    databaseName !== "krikbuzz_live" ||
+    hasHostOverrideParameter
   ) {
     throw new Error(
       "Authentication integration tests are restricted to local krikbuzz_live.",
