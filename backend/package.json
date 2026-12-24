@@ -4,8 +4,9 @@
   "description": "",
   "main": "src/server.js",
   "scripts": {
-    "test": "node --experimental-vm-modules ./node_modules/jest/bin/jest.js",
+    "test": "node --experimental-vm-modules ./node_modules/jest/bin/jest.js --runInBand",
     "test:watch": "node --experimental-vm-modules ./node_modules/jest/bin/jest.js --watch",
+    "db:seed": "prisma db seed --config prisma7.config.ts",
     "postinstall": "prisma skills sync || exit 0",
     "dev": "nodemon server.js",
     "start": "node server.js"

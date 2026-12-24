@@ -7,6 +7,7 @@ import { assertLocalTestDatabase } from "../auth/test-support.js";
 const createdMatchIds = new Set();
 const createdInningsIds = new Set();
 const POSTGRES_INTEGER_MAX = 2_147_483_647;
+let attributionPlayers;
 
 function createDelivery(overrides = {}) {
   return {
@@ -21,12 +22,14 @@ function createDelivery(overrides = {}) {
 async function createMatch({
   status = "live",
   completedAt = null,
+  sideAName,
+  sideBName,
 } = {}) {
   const identifier = randomUUID();
   const match = await prisma.cricketMatch.create({
     data: {
-      sideAName: `Delivery test A ${identifier}`,
-      sideBName: `Delivery test B ${identifier}`,
+      sideAName: sideAName ?? `Delivery test A ${identifier}`,
+      sideBName: sideBName ?? `Delivery test B ${identifier}`,
       demoFeedId: null,
       status,
       ...(status === "completed" ? { completedAt: completedAt ?? new Date() } : {}),
@@ -69,10 +72,67 @@ async function createInnings(
   return innings.id;
 }
 
+async function createAttributionPlayers() {
+  const seedKeys = [
+    "india_rohit_sharma",
+    "india_shubman_gill",
+    "india_hardik_pandya",
+    "india_jasprit_bumrah",
+    "australia_travis_head",
+    "australia_steve_smith",
+    "australia_mitchell_marsh",
+    "australia_pat_cummins",
+  ];
+  const players = await prisma.player.findMany({
+    where: { seedKey: { in: seedKeys } },
+    select: { id: true, seedKey: true },
+  });
+  const playersBySeedKey = new Map(
+    players.map(({ id, seedKey }) => [seedKey, id]),
+  );
+  const playerId = (seedKey) => {
+    const id = playersBySeedKey.get(seedKey);
+    if (!id) {
+      throw new Error(`Expected seeded player ${seedKey} to exist`);
+    }
+    return id;
+  };
+
+  return {
+    indiaBatter: playerId("india_rohit_sharma"),
+    indiaSecondBatter: playerId("india_shubman_gill"),
+    indiaAllRounder: playerId("india_hardik_pandya"),
+    indiaBowler: playerId("india_jasprit_bumrah"),
+    australiaBatter: playerId("australia_travis_head"),
+    australiaSecondBatter: playerId("australia_steve_smith"),
+    australiaAllRounder: playerId("australia_mitchell_marsh"),
+    australiaBowler: playerId("australia_pat_cummins"),
+  };
+}
+
 async function createFixture(options = {}) {
   const matchId = await createMatch(options.match);
   const inningsId = await createInnings(matchId, options.innings);
   return { matchId, inningsId };
+}
+
+async function createAttributedFixture({
+  battingSide = "side_a",
+  sideAName = "India",
+  sideBName = "Australia",
+} = {}) {
+  const matchId = await createMatch({ sideAName, sideBName });
+  const inningsId = await createInnings(matchId, { battingSide });
+  return { matchId, inningsId };
+}
+
+function attributeDelivery(delivery, strikerPlayerId, nonStrikerPlayerId, bowlerPlayerId) {
+  return createDelivery({
+    ...delivery,
+    strikerPlayerId,
+    nonStrikerPlayerId,
+    bowlerPlayerId,
+  });
 }
 
 async function snapshot(matchId, inningsId) {
@@ -127,8 +187,9 @@ function expectContiguousSequences(sequences, expectedCount, firstSequence = 1) 
   );
 }
 
-beforeAll(() => {
+beforeAll(async () => {
   assertLocalTestDatabase();
+  attributionPlayers = await createAttributionPlayers();
 });
 
 afterAll(async () => {
@@ -170,6 +231,11 @@ describe("recordDelivery integration", () => {
     expect(result.ball.matchSeq).toBe(1);
     expect(result.ball.demoFeedId).toBeNull();
     expect(result.ball.demoFeedSeq).toBeNull();
+    expect(result.ball).toMatchObject({
+      strikerPlayerId: null,
+      nonStrikerPlayerId: null,
+      bowlerPlayerId: null,
+    });
 
     const persistedBall = await prisma.ball.findUnique({
       where: { id: result.ball.id },
@@ -182,6 +248,9 @@ describe("recordDelivery integration", () => {
       batterRuns: 4,
       extraRuns: 0,
       wickets: 0,
+      strikerPlayerId: null,
+      nonStrikerPlayerId: null,
+      bowlerPlayerId: null,
     });
 
     expect(result.innings).toMatchObject({
@@ -195,7 +264,13 @@ describe("recordDelivery integration", () => {
   });
 
   it("rolls back the match counter and innings totals when ball insertion conflicts", async () => {
-    const fixture = await createFixture();
+    const fixture = await createAttributedFixture();
+    const delivery = attributeDelivery(
+      {},
+      attributionPlayers.indiaBatter,
+      attributionPlayers.indiaSecondBatter,
+      attributionPlayers.australiaBowler,
+    );
     const collisionBall = await prisma.ball.create({
       data: {
         matchId: fixture.matchId,
@@ -203,6 +278,9 @@ describe("recordDelivery integration", () => {
         matchSeq: 1n,
         demoFeedId: null,
         demoFeedSeq: null,
+        strikerPlayerId: attributionPlayers.indiaBatter,
+        nonStrikerPlayerId: attributionPlayers.indiaSecondBatter,
+        bowlerPlayerId: attributionPlayers.australiaBowler,
         deliveryKind: "legal",
         batterRuns: 2,
         extraRuns: 0,
@@ -222,7 +300,7 @@ describe("recordDelivery integration", () => {
     await expect(
       recordDelivery({
         ...fixture,
-        delivery: createDelivery({ batterRuns: 1 }),
+        delivery: createDelivery({ ...delivery, batterRuns: 1 }),
       }),
     ).rejects.toMatchObject({ code: "P2002" });
 
@@ -378,6 +456,298 @@ describe("recordDelivery integration", () => {
       runRate: 42,
     });
   });
+
+  it("persists valid player attribution for side_a batting", async () => {
+    const fixture = await createAttributedFixture({
+      sideAName: "  INDIA ",
+      sideBName: " australia ",
+    });
+    const delivery = attributeDelivery(
+      { batterRuns: 4 },
+      attributionPlayers.indiaBatter,
+      attributionPlayers.indiaSecondBatter,
+      attributionPlayers.australiaBowler,
+    );
+
+    const result = await recordDelivery({ ...fixture, delivery });
+
+    expect(result.ball).toMatchObject({
+      strikerPlayerId: attributionPlayers.indiaBatter,
+      nonStrikerPlayerId: attributionPlayers.indiaSecondBatter,
+      bowlerPlayerId: attributionPlayers.australiaBowler,
+    });
+    expect(
+      await prisma.ball.findUnique({
+        where: { id: result.ball.id },
+        select: {
+          strikerPlayerId: true,
+          nonStrikerPlayerId: true,
+          bowlerPlayerId: true,
+        },
+      }),
+    ).toEqual({
+      strikerPlayerId: attributionPlayers.indiaBatter,
+      nonStrikerPlayerId: attributionPlayers.indiaSecondBatter,
+      bowlerPlayerId: attributionPlayers.australiaBowler,
+    });
+  });
+
+  it("persists valid player attribution for side_b batting", async () => {
+    const fixture = await createAttributedFixture({
+      battingSide: "side_b",
+      sideAName: "Australia",
+      sideBName: "India",
+    });
+
+    const result = await recordDelivery({
+      ...fixture,
+      delivery: attributeDelivery(
+        {},
+        attributionPlayers.indiaBatter,
+        attributionPlayers.indiaSecondBatter,
+        attributionPlayers.australiaBowler,
+      ),
+    });
+
+    expect(result.ball).toMatchObject({
+      strikerPlayerId: attributionPlayers.indiaBatter,
+      nonStrikerPlayerId: attributionPlayers.indiaSecondBatter,
+      bowlerPlayerId: attributionPlayers.australiaBowler,
+    });
+  });
+
+  it("accepts an all_rounder as a batter and as the bowler", async () => {
+    const fixture = await createAttributedFixture();
+
+    const result = await recordDelivery({
+      ...fixture,
+      delivery: attributeDelivery(
+        {},
+        attributionPlayers.indiaAllRounder,
+        attributionPlayers.indiaSecondBatter,
+        attributionPlayers.australiaAllRounder,
+      ),
+    });
+
+    expect(result.ball).toMatchObject({
+      strikerPlayerId: attributionPlayers.indiaAllRounder,
+      nonStrikerPlayerId: attributionPlayers.indiaSecondBatter,
+      bowlerPlayerId: attributionPlayers.australiaAllRounder,
+    });
+  });
+
+  it.each(["striker", "non-striker"])(
+    "accepts a specialist bowler as the %s",
+    async (position) => {
+      const fixture = await createAttributedFixture();
+      const strikerPlayerId =
+        position === "striker"
+          ? attributionPlayers.indiaBowler
+          : attributionPlayers.indiaBatter;
+      const nonStrikerPlayerId =
+        position === "non-striker"
+          ? attributionPlayers.indiaBowler
+          : attributionPlayers.indiaSecondBatter;
+
+      const result = await recordDelivery({
+        ...fixture,
+        delivery: attributeDelivery(
+          {},
+          strikerPlayerId,
+          nonStrikerPlayerId,
+          attributionPlayers.australiaBowler,
+        ),
+      });
+
+      expect(result.ball).toMatchObject({
+        strikerPlayerId,
+        nonStrikerPlayerId,
+        bowlerPlayerId: attributionPlayers.australiaBowler,
+      });
+    },
+  );
+
+  it("rejects a batter-only player as the bowler", async () => {
+    const fixture = await createAttributedFixture();
+
+    await expectRejectedWithoutMutation(
+      fixture,
+      attributeDelivery(
+        {},
+        attributionPlayers.indiaBatter,
+        attributionPlayers.indiaSecondBatter,
+        attributionPlayers.australiaBatter,
+      ),
+      422,
+    );
+  });
+
+  it("accepts all-null player IDs and persists them as null", async () => {
+    const fixture = await createFixture();
+
+    const result = await recordDelivery({
+      ...fixture,
+      delivery: createDelivery({
+        strikerPlayerId: null,
+        nonStrikerPlayerId: null,
+        bowlerPlayerId: null,
+      }),
+    });
+
+    expect(result.ball).toMatchObject({
+      strikerPlayerId: null,
+      nonStrikerPlayerId: null,
+      bowlerPlayerId: null,
+    });
+  });
+
+  it.each(["only the striker", "the two batters but no bowler", "only the bowler"])(
+    "rejects partial player attribution (%s)",
+    async (partialCase) => {
+      const fixture = await createAttributedFixture();
+      const attribution =
+        partialCase === "only the striker"
+          ? { strikerPlayerId: attributionPlayers.indiaBatter }
+          : partialCase === "the two batters but no bowler"
+            ? {
+                strikerPlayerId: attributionPlayers.indiaBatter,
+                nonStrikerPlayerId: attributionPlayers.indiaSecondBatter,
+              }
+            : { bowlerPlayerId: attributionPlayers.australiaBowler };
+
+      await expectRejectedWithoutMutation(
+        fixture,
+        createDelivery(attribution),
+        400,
+      );
+    },
+  );
+
+  it.each(["strikerPlayerId", "nonStrikerPlayerId", "bowlerPlayerId"])(
+    "rejects a malformed %s",
+    async (invalidField) => {
+      const fixture = await createAttributedFixture();
+      const attribution = {
+        strikerPlayerId: attributionPlayers.indiaBatter,
+        nonStrikerPlayerId: attributionPlayers.indiaSecondBatter,
+        bowlerPlayerId: attributionPlayers.australiaBowler,
+        [invalidField]: "not-a-uuid",
+      };
+
+      await expectRejectedWithoutMutation(
+        fixture,
+        createDelivery(attribution),
+        400,
+      );
+    },
+  );
+
+  it("rejects identical striker and non-striker IDs", async () => {
+    const fixture = await createAttributedFixture();
+
+    await expectRejectedWithoutMutation(
+      fixture,
+      attributeDelivery(
+        {},
+        attributionPlayers.indiaBatter,
+        attributionPlayers.indiaBatter,
+        attributionPlayers.australiaBowler,
+      ),
+      400,
+    );
+  });
+
+  it("rejects attribution when a player does not exist", async () => {
+    const fixture = await createAttributedFixture();
+
+    await expectRejectedWithoutMutation(
+      fixture,
+      attributeDelivery(
+        {},
+        attributionPlayers.indiaBatter,
+        attributionPlayers.indiaSecondBatter,
+        randomUUID(),
+      ),
+      404,
+    );
+  });
+
+  it.each(["strikerPlayerId", "nonStrikerPlayerId"])(
+    "rejects a %s from the wrong team",
+    async (wrongField) => {
+      const fixture = await createAttributedFixture();
+      const attribution = {
+        strikerPlayerId: attributionPlayers.indiaBatter,
+        nonStrikerPlayerId: attributionPlayers.indiaSecondBatter,
+        bowlerPlayerId: attributionPlayers.australiaBowler,
+        [wrongField]: attributionPlayers.australiaBatter,
+      };
+
+      await expectRejectedWithoutMutation(
+        fixture,
+        createDelivery(attribution),
+        422,
+      );
+    },
+  );
+
+  it("rejects a bowler from the batting team", async () => {
+    const fixture = await createAttributedFixture();
+
+    await expectRejectedWithoutMutation(
+      fixture,
+      attributeDelivery(
+        {},
+        attributionPlayers.indiaBatter,
+        attributionPlayers.indiaSecondBatter,
+        attributionPlayers.indiaBowler,
+      ),
+      422,
+    );
+  });
+
+  it.each(["a batter in the bowler position"])(
+    "rejects %s",
+    async () => {
+      const fixture = await createAttributedFixture();
+
+      await expectRejectedWithoutMutation(
+        fixture,
+        attributeDelivery(
+          {},
+          attributionPlayers.indiaBatter,
+          attributionPlayers.indiaSecondBatter,
+          attributionPlayers.australiaBatter,
+        ),
+        422,
+      );
+    },
+  );
+
+  it.each([
+    ["side_a", "England", "Australia"],
+    ["side_b", "India", "New Zealand"],
+  ])(
+    "rejects player attribution when a match team is unsupported",
+    async (battingSide, sideAName, sideBName) => {
+      const fixture = await createAttributedFixture({
+        battingSide,
+        sideAName,
+        sideBName,
+      });
+
+      await expectRejectedWithoutMutation(
+        fixture,
+        attributeDelivery(
+          {},
+          attributionPlayers.indiaBatter,
+          attributionPlayers.indiaSecondBatter,
+          attributionPlayers.australiaBowler,
+        ),
+        422,
+      );
+    },
+  );
 
   it("completes an innings at 10 wickets and rejects later deliveries", async () => {
     const fixture = await createFixture({

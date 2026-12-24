@@ -40,6 +40,21 @@ enum BattingSide {
   @@map("batting_side")
 }
 
+enum PlayerTeam {
+  india
+  australia
+
+  @@map("player_team")
+}
+
+enum PlayerRole {
+  batter
+  bowler
+  all_rounder
+
+  @@map("player_role")
+}
+
 enum DeliveryKind {
   legal
   wide
@@ -81,12 +96,17 @@ model AppUser {
 model Player {
   id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   displayName String   @map("display_name") @db.Text
+  team        PlayerTeam
+  role        PlayerRole
+  battingOrder Int     @map("batting_order") @db.SmallInt
+  seedKey     String   @unique @map("seed_key") @db.Text
   createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
 
   strikerBalls    Ball[] @relation("StrikerBall")
   nonStrikerBalls Ball[] @relation("NonStrikerBall")
   bowlerBalls     Ball[] @relation("BowlerBall")
 
+  @@unique([team, battingOrder])
   @@map("player")
 }
 

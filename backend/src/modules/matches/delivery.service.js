@@ -7,6 +7,7 @@ const UUID_PATTERN =
 const MAX_POSTGRES_INTEGER = 2_147_483_647;
 const MAX_POSTGRES_SMALLINT = 32_767;
 const MAX_SEQUENCE = 9_007_199_254_740_991n;
+const BOWLER_ROLES = new Set(["bowler", "all_rounder"]);
 
 function createError(message, statusCode) {
   return Object.assign(new Error(message), { statusCode });
@@ -22,6 +23,41 @@ function validateNonNegativeSafeInteger(value, name) {
   if (!Number.isSafeInteger(value) || value < 0) {
     throw createError(`${name} must be a non-negative safe integer`, 400);
   }
+}
+
+function validatePlayerAttributionInput(delivery) {
+  const playerIds = [
+    delivery.strikerPlayerId,
+    delivery.nonStrikerPlayerId,
+    delivery.bowlerPlayerId,
+  ];
+  const supplied = playerIds.map((id) => id !== undefined && id !== null);
+
+  if (!supplied.some(Boolean)) {
+    return null;
+  }
+
+  if (!supplied.every(Boolean)) {
+    throw createError(
+      "strikerPlayerId, nonStrikerPlayerId, and bowlerPlayerId must be supplied together",
+      400,
+    );
+  }
+
+  const [strikerPlayerId, nonStrikerPlayerId, bowlerPlayerId] = playerIds;
+  validateId(strikerPlayerId, "strikerPlayerId");
+  validateId(nonStrikerPlayerId, "nonStrikerPlayerId");
+  validateId(bowlerPlayerId, "bowlerPlayerId");
+
+  if (strikerPlayerId.toLowerCase() === nonStrikerPlayerId.toLowerCase()) {
+    throw createError("Striker and non-striker must be different players", 400);
+  }
+
+  return {
+    strikerPlayerId: strikerPlayerId.toLowerCase(),
+    nonStrikerPlayerId: nonStrikerPlayerId.toLowerCase(),
+    bowlerPlayerId: bowlerPlayerId.toLowerCase(),
+  };
 }
 
 function validateInput(input) {
@@ -55,6 +91,85 @@ function validateInput(input) {
   if (delivery.wickets > MAX_POSTGRES_SMALLINT) {
     throw createError("Delivery wickets exceed PostgreSQL smallint limits", 422);
   }
+
+  return validatePlayerAttributionInput(delivery);
+}
+
+function mapSupportedTeamName(teamName) {
+  if (typeof teamName !== "string") {
+    return null;
+  }
+
+  const normalizedName = teamName.trim().toLowerCase();
+  if (normalizedName === "india" || normalizedName === "australia") {
+    return normalizedName;
+  }
+
+  return null;
+}
+
+async function validatePlayerAttribution(tx, match, innings, playerIds) {
+  const sideATeam = mapSupportedTeamName(match.sideAName);
+  const sideBTeam = mapSupportedTeamName(match.sideBName);
+
+  if (!sideATeam || !sideBTeam || sideATeam === sideBTeam) {
+    throw createError(
+      "Match teams are unsupported for player attribution",
+      422,
+    );
+  }
+
+  let battingTeam;
+  let bowlingTeam;
+  if (innings.battingSide === "side_a") {
+    battingTeam = sideATeam;
+    bowlingTeam = sideBTeam;
+  } else if (innings.battingSide === "side_b") {
+    battingTeam = sideBTeam;
+    bowlingTeam = sideATeam;
+  } else {
+    throw createError("Innings batting side is unsupported", 409);
+  }
+
+  const players = await tx.player.findMany({
+    where: {
+      id: {
+        in: [
+          playerIds.strikerPlayerId,
+          playerIds.nonStrikerPlayerId,
+          playerIds.bowlerPlayerId,
+        ],
+      },
+    },
+    select: { id: true, team: true, role: true },
+  });
+  const playersById = new Map(
+    players.map((player) => [player.id.toLowerCase(), player]),
+  );
+  const striker = playersById.get(playerIds.strikerPlayerId);
+  const nonStriker = playersById.get(playerIds.nonStrikerPlayerId);
+  const bowler = playersById.get(playerIds.bowlerPlayerId);
+
+  if (!striker || !nonStriker || !bowler) {
+    throw createError("One or more players were not found", 404);
+  }
+
+  if (
+    striker.team !== battingTeam ||
+    nonStriker.team !== battingTeam
+  ) {
+    throw createError(
+      "Striker and non-striker must belong to the batting team",
+      422,
+    );
+  }
+
+  if (bowler.team !== bowlingTeam || !BOWLER_ROLES.has(bowler.role)) {
+    throw createError(
+      "Bowler must be an eligible player for the bowling team",
+      422,
+    );
+  }
 }
 
 function nextSequence(currentValue, name) {
@@ -82,7 +197,7 @@ function toSafeSequenceNumber(value, name) {
 }
 
 export async function recordDelivery(input) {
-  validateInput(input);
+  const playerAttribution = validateInput(input);
   const matchId = input.matchId.toLowerCase();
   const inningsId = input.inningsId.toLowerCase();
   const { delivery } = input;
@@ -184,6 +299,10 @@ export async function recordDelivery(input) {
       throw createError("Innings has already reached its delivery limit", 409);
     }
 
+    if (playerAttribution) {
+      await validatePlayerAttribution(tx, match, innings, playerAttribution);
+    }
+
     const updatedScore = calculateInningsScore(
       {
         runs: innings.runs,
@@ -243,6 +362,9 @@ export async function recordDelivery(input) {
         matchSeq,
         demoFeedId: match.demoFeedId,
         demoFeedSeq,
+        strikerPlayerId: playerAttribution?.strikerPlayerId ?? null,
+        nonStrikerPlayerId: playerAttribution?.nonStrikerPlayerId ?? null,
+        bowlerPlayerId: playerAttribution?.bowlerPlayerId ?? null,
         deliveryKind: delivery.deliveryKind,
         batterRuns: delivery.batterRuns,
         extraRuns: delivery.extraRuns,
@@ -255,6 +377,9 @@ export async function recordDelivery(input) {
         matchSeq: true,
         demoFeedId: true,
         demoFeedSeq: true,
+        strikerPlayerId: true,
+        nonStrikerPlayerId: true,
+        bowlerPlayerId: true,
         deliveryKind: true,
         batterRuns: true,
         extraRuns: true,
