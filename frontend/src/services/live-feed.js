@@ -69,6 +69,7 @@ export function createLiveFeed({
     commentary: readCursor(storage, `${cursorKey}:commentary`),
   }
   const listeners = new Set()
+  const chatListeners = new Set()
   const pendingCommentary = new Map()
   const queues = {
     ball: Promise.resolve(),
@@ -187,6 +188,16 @@ export function createLiveFeed({
     queues[type] = queues[type].then(() => applyEvent(event, acknowledge))
   })
 
+  socket.on('chat:message', (event) => {
+    for (const listener of chatListeners) {
+      try {
+        listener(event)
+      } catch (error) {
+        console.error('Chat message listener failed:', error)
+      }
+    }
+  })
+
   socket.on('connect', () => {
     notifyStatus('connected')
     socket.emit(SYNC_EVENT, () => {})
@@ -227,6 +238,13 @@ export function createLiveFeed({
       listeners.add(listener)
       return () => listeners.delete(listener)
     },
+    subscribeChat(listener) {
+      if (typeof listener !== 'function') {
+        throw new TypeError('Chat listener must be a function')
+      }
+      chatListeners.add(listener)
+      return () => chatListeners.delete(listener)
+    },
     connect() {
       if (closed) {
         throw new Error('Live feed has been closed')
@@ -256,6 +274,7 @@ export function createLiveFeed({
       socket.io.off('reconnect_attempt', refreshHandshake)
       socket.io.disconnect()
       listeners.clear()
+      chatListeners.clear()
       pendingCommentary.clear()
     },
     getCursors() {

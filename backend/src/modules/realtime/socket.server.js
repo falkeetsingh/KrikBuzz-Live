@@ -371,6 +371,43 @@ export function publishCommentary(ball) {
   notifyChannel(channelId, "commentary");
 }
 
+export function publishChatMessage(message, { demoFeedId = null } = {}) {
+  if (!activeGateway || !message) {
+    return;
+  }
+  if (
+    typeof message.id !== "string" ||
+    typeof message.matchId !== "string" ||
+    !UUID_PATTERN.test(message.matchId) ||
+    typeof message.userId !== "string" ||
+    typeof message.userName !== "string" ||
+    typeof message.text !== "string"
+  ) {
+    activeGateway.logger.error("Cannot publish a chat message with invalid fields");
+    return;
+  }
+
+  const normalizedMatchId = message.matchId.toLowerCase();
+  const payload = {
+    type: "chat",
+    id: message.id,
+    matchId: normalizedMatchId,
+    userId: message.userId,
+    userName: message.userName,
+    text: message.text,
+    createdAt:
+      message.createdAt instanceof Date
+        ? message.createdAt.toISOString()
+        : message.createdAt,
+    ...(demoFeedId === DEMO_FEED_ID ? { demoFeedId: DEMO_FEED_ID } : {}),
+  };
+
+  activeGateway.io.to(`match:${normalizedMatchId}`).emit("chat:message", payload);
+  if (demoFeedId === DEMO_FEED_ID) {
+    activeGateway.io.to("feed:demo").emit("chat:message", payload);
+  }
+}
+
 function parseHandshake(socket) {
   const channel = parseChannel(socket.handshake.query);
   const ballCursor = parseCursor(socket.handshake.query.since, "since");
