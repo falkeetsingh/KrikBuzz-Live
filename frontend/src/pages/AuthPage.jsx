@@ -4,6 +4,7 @@ import { Navigate, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../context/auth-context.js";
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const MAX_NAME_LENGTH = 80;
 const MIN_PASSWORD_LENGTH = 8;
 const MAX_PASSWORD_BYTES = 72;
 const TABS = [
@@ -39,8 +40,12 @@ function validateForm({ mode, name, email, password }) {
   const errors = {};
   const trimmedEmail = email.trim().toLowerCase();
 
-  if (mode === "signup" && name.trim().length === 0) {
-    errors.name = "Name is required.";
+  if (mode === "signup") {
+    if (name.trim().length === 0) {
+      errors.name = "Name is required.";
+    } else if (name.trim().length > MAX_NAME_LENGTH) {
+      errors.name = `Name must not exceed ${MAX_NAME_LENGTH} characters.`;
+    }
   }
 
   if (!EMAIL_PATTERN.test(trimmedEmail)) {
@@ -230,6 +235,7 @@ export function AuthPage() {
                 aria-describedby={fieldErrors.name ? "auth-name-error" : undefined}
                 onChange={(event) => setName(event.target.value)}
                 placeholder="Your display name"
+                maxLength={MAX_NAME_LENGTH}
                 className="kb-input"
               />
               {fieldErrors.name ? (

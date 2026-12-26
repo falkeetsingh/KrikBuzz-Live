@@ -1,187 +1,364 @@
-import { Activity, Database, RefreshCw, ShieldCheck } from "lucide-react";
-import { useEffect, useState } from "react";
+import { RefreshCw } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ConnectionBadge } from "../components/common/ConnectionBadge.jsx";
 import { StatePanel } from "../components/common/StatePanel.jsx";
-import { fetchMatches } from "../services/matches.js";
+import { AskMatchPanel } from "../components/match/AskMatchPanel.jsx";
+import { BallFeed } from "../components/match/BallFeed.jsx";
+import { ChatPanel } from "../components/match/ChatPanel.jsx";
+import { FeedStatusBanner } from "../components/match/FeedStatusBanner.jsx";
+import { LeaderboardPanel } from "../components/match/LeaderboardPanel.jsx";
+import { MatchSelector } from "../components/match/MatchSelector.jsx";
+import { PredictionPanel } from "../components/match/PredictionPanel.jsx";
+import { Scoreboard } from "../components/match/Scoreboard.jsx";
+import { useAuth } from "../context/auth-context.js";
+import { useMatchCentre } from "../hooks/useMatchCentre.js";
 
-function getDemoFeedSummary(data) {
-  const demoFeed = data?.demoFeed ?? null;
-  const currentDemoMatchId = data?.currentDemoMatchId ?? null;
-  return {
-    feedId: demoFeed?.id ?? "demo",
-    hasActiveMatch: typeof currentDemoMatchId === "string" && currentDemoMatchId.length > 0,
-    currentMatchId: currentDemoMatchId,
-    lastBallSeq: demoFeed?.lastBallSeq ?? 0,
-  };
-}
+const TABS = [
+  { id: "feed", label: "Feed", desktopHidden: true },
+  { id: "predict", label: "Predict", desktopHidden: false },
+  { id: "chat", label: "Chat", desktopHidden: false },
+  { id: "ask", label: "Ask", desktopHidden: false },
+];
 
-export function HomePage() {
-  const [reloadCount, setReloadCount] = useState(0);
-  const [state, setState] = useState({
-    status: "loading",
-    data: null,
-    error: null,
+function useIsDesktop() {
+  const [isDesktop, setIsDesktop] = useState(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+      return false;
+    }
+    return window.matchMedia("(min-width: 1024px)").matches;
   });
 
   useEffect(() => {
-    const controller = new AbortController();
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+      return undefined;
+    }
+    const mq = window.matchMedia("(min-width: 1024px)");
+    const handleChange = (event) => setIsDesktop(event.matches);
+    mq.addEventListener("change", handleChange);
+    return () => mq.removeEventListener("change", handleChange);
+  }, []);
 
-    fetchMatches({ signal: controller.signal })
-      .then((data) => {
-        if (controller.signal.aborted) {
-          return;
-        }
-        setState({ status: "ready", data, error: null });
-      })
-      .catch((error) => {
-        if (controller.signal.aborted || error?.name === "AbortError") {
-          return;
-        }
-        setState({
-          status: "error",
-          data: null,
-          error: error?.message || "Could not load match data from the server.",
-        });
-      });
+  return isDesktop;
+}
 
-    return () => controller.abort();
-  }, [reloadCount]);
+export function HomePage() {
+  const { user, isAuthenticated } = useAuth();
+  const isDesktop = useIsDesktop();
+  const {
+    matches,
+    playersById,
+    currentDemoMatchId,
+    selectedMatchId,
+    isFollowingLive,
+    selectedMatch,
+    balls,
+    isLoadingMatches,
+    isLoadingBalls,
+    matchesError,
+    ballsError,
+    connectionStatus,
+    feedError,
+    selectMatch,
+    followLiveMatch,
+    refresh,
+    retryBalls,
+    resetFeedCursor,
+    subscribeToChat,
+  } = useMatchCentre();
 
-  function handleRetry() {
-    setState({ status: "loading", data: null, error: null });
-    setReloadCount((count) => count + 1);
+  const [selectedTab, setSelectedTab] = useState("feed");
+  const [predictionRefreshTick, setPredictionRefreshTick] = useState(0);
+  const mobileTabRefs = useRef({});
+  const desktopTabRefs = useRef({});
+
+  const visibleTabs = isDesktop
+    ? TABS.filter((tab) => !tab.desktopHidden)
+    : TABS;
+  const activeEngagementTab =
+    isDesktop && selectedTab === "feed" ? "predict" : selectedTab;
+
+  const badgeLabel = !isAuthenticated
+    ? "Sign in for live"
+    : !isFollowingLive && connectionStatus === "live"
+      ? "Live demo active"
+      : undefined;
+
+  const leaderboardRefreshKey = useMemo(() => {
+    const inningsState = (selectedMatch?.innings ?? [])
+      .map(
+        (inning) =>
+          `${inning.inningsNo}:${Math.floor(inning.legalBalls / 6)}:${inning.status}`,
+      )
+      .join("|");
+    return `${selectedMatchId ?? ""}:${inningsState}:${predictionRefreshTick}`;
+  }, [selectedMatch, selectedMatchId, predictionRefreshTick]);
+
+  const handlePredictionSaved = useCallback(() => {
+    setPredictionRefreshTick((count) => count + 1);
+  }, []);
+
+  function handleTabKeyDown(event) {
+    const currentIndex = visibleTabs.findIndex(
+      (tab) => tab.id === activeEngagementTab,
+    );
+    let next = null;
+    if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
+      event.preventDefault();
+      const offset = event.key === "ArrowRight" ? 1 : -1;
+      next =
+        visibleTabs[(currentIndex + offset + visibleTabs.length) % visibleTabs.length];
+    } else if (event.key === "Home") {
+      event.preventDefault();
+      next = visibleTabs[0];
+    } else if (event.key === "End") {
+      event.preventDefault();
+      next = visibleTabs[visibleTabs.length - 1];
+    }
+    if (next) {
+      setSelectedTab(next.id);
+      const targetRefs = isDesktop ? desktopTabRefs.current : mobileTabRefs.current;
+      targetRefs[next.id]?.focus();
+    }
   }
 
-  const matches = state.data?.matches ?? [];
-  const demoSummary = getDemoFeedSummary(state.data);
-  const liveCount = matches.filter((match) => match.status === "live").length;
-  const completedCount = matches.filter((match) => match.status === "completed").length;
-
   return (
-    <div className="space-y-6">
-      <section className="kb-card overflow-hidden p-5 sm:p-7">
-        <div className="flex flex-col gap-5 sm:flex-row sm:items-start sm:justify-between">
-          <div className="min-w-0">
-            <p className="text-xs font-semibold tracking-widest text-pitch uppercase">
-              Match Centre Foundation
-            </p>
-            <h1 className="mt-2 text-2xl font-bold tracking-tight text-ink sm:text-3xl">
-              Live cricket, built on real-time ground truth
-            </h1>
-            <p className="mt-2 max-w-2xl text-sm leading-relaxed text-ink-muted">
-              This foundation connects to the match API and authentication layer.
-              The live scoreboard, ball-by-ball feed, predictions, leaderboard,
-              fan chat, and Ask the Match views attach in the next phases.
-            </p>
-          </div>
-          <div className="flex shrink-0 flex-wrap items-center gap-2">
-            <ConnectionBadge status="placeholder" />
-            <button
-              type="button"
-              onClick={handleRetry}
-              disabled={state.status === "loading"}
-              className="kb-btn-secondary px-3 py-1.5 text-xs"
-            >
-              <RefreshCw
-                className={`h-3.5 w-3.5 ${state.status === "loading" ? "animate-spin" : ""}`}
-                aria-hidden="true"
-              />
-              <span>Refresh</span>
-            </button>
-          </div>
+    <div className="space-y-4 sm:space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-xl font-bold tracking-tight text-ink sm:text-2xl">
+            Match Centre
+          </h1>
+          <p className="mt-0.5 text-xs text-ink-muted sm:text-sm">
+            Live scoreboard, commentary, predictions, fan chat, and AI insights
+          </p>
         </div>
-      </section>
 
-      {state.status === "loading" ? (
+        <div className="flex shrink-0 items-center gap-2">
+          <ConnectionBadge status={connectionStatus} label={badgeLabel} />
+          <button
+            type="button"
+            onClick={() => void refresh()}
+            disabled={isLoadingMatches}
+            className="kb-btn-secondary px-3 py-1.5 text-xs"
+          >
+            <RefreshCw
+              className={`h-3.5 w-3.5 ${isLoadingMatches ? "animate-spin" : ""}`}
+              aria-hidden="true"
+            />
+            <span>Refresh</span>
+          </button>
+        </div>
+      </div>
+
+      {isLoadingMatches && matches.length === 0 ? (
         <StatePanel
           variant="loading"
-          title="Loading match directory"
-          description="Fetching the demo feed state and persisted matches from the backend."
+          title="Loading matches"
+          description="Fetching the live demo feed and persisted match directory."
         />
       ) : null}
 
-      {state.status === "error" ? (
+      {!isLoadingMatches && matchesError && matches.length === 0 ? (
         <StatePanel
           variant="error"
           title="Unable to load matches"
-          description={state.error}
+          description={matchesError}
           actionLabel="Try again"
-          onAction={handleRetry}
+          onAction={() => void refresh()}
         />
       ) : null}
 
-      {state.status === "ready" && matches.length === 0 ? (
+      {!isLoadingMatches && !matchesError && matches.length === 0 ? (
         <StatePanel
           variant="empty"
           title="No matches recorded yet"
-          description="The backend responded cleanly, but no actual cricket matches have been created yet. Once the demo simulator runs, matches will appear here."
+          description="The backend responded cleanly, but no cricket matches have been created yet."
           actionLabel="Refresh"
-          onAction={handleRetry}
+          onAction={() => void refresh()}
         />
       ) : null}
 
-      {state.status === "ready" && matches.length > 0 ? (
-        <section
-          aria-label="Foundation status summary"
-          className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3"
-        >
-          <article className="kb-card p-5">
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="text-sm font-medium text-ink-muted">
-                Demo Feed Channel
-              </h2>
-              <Activity className="h-4 w-4 text-pitch" aria-hidden="true" />
+      {matches.length > 0 ? (
+        <>
+          {matchesError ? (
+            <div
+              role="alert"
+              className="rounded-xl border border-danger/35 bg-danger-soft px-4 py-2.5 text-sm text-danger"
+            >
+              Could not refresh matches: {matchesError}
             </div>
-            <p className="mt-3 font-mono text-lg font-semibold text-ink">
-              {demoSummary.feedId}
-            </p>
-            <p className="mt-1.5 text-xs text-ink-muted">
-              {demoSummary.hasActiveMatch
-                ? `Active match linked · Feed seq ${demoSummary.lastBallSeq}`
-                : "No active demo match right now"}
-            </p>
-            {demoSummary.currentMatchId ? (
-              <p
-                className="mt-2 truncate font-mono text-[11px] text-ink-subtle"
-                title={demoSummary.currentMatchId}
+          ) : null}
+
+          <FeedStatusBanner
+            isAuthenticated={isAuthenticated}
+            connectionStatus={connectionStatus}
+            feedError={feedError}
+            onRefresh={() => void refresh()}
+            onResetCursor={resetFeedCursor}
+          />
+
+          <MatchSelector
+            matches={matches}
+            currentDemoMatchId={currentDemoMatchId}
+            selectedMatchId={selectedMatchId}
+            isFollowingLive={isFollowingLive}
+            onSelectMatch={selectMatch}
+            onFollowLive={followLiveMatch}
+          />
+
+          <Scoreboard match={selectedMatch} />
+
+          {/* Single-instance responsive layout: no duplicate panel mounts or duplicate fetches. */}
+          <div className="space-y-4 lg:grid lg:grid-cols-12 lg:items-start lg:gap-5 lg:space-y-0">
+            <div
+              role="tablist"
+              aria-label="Match centre sections"
+              onKeyDown={handleTabKeyDown}
+              className="grid grid-cols-4 gap-1 rounded-xl border border-line bg-surface p-1 lg:hidden"
+            >
+              {TABS.map((tab) => {
+                const selected = activeEngagementTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    ref={(el) => {
+                      mobileTabRefs.current[tab.id] = el;
+                    }}
+                    id={`mc-mobile-tab-${tab.id}`}
+                    type="button"
+                    role="tab"
+                    aria-selected={selected}
+                    aria-controls={`mc-panel-${tab.id}`}
+                    tabIndex={selected ? 0 : -1}
+                    onClick={() => setSelectedTab(tab.id)}
+                    className={`rounded-lg py-2 text-xs font-semibold transition-colors ${
+                      selected
+                        ? "bg-surface-elevated text-ink ring-1 ring-line-strong"
+                        : "text-ink-muted hover:text-ink"
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            {isDesktop || activeEngagementTab === "feed" ? (
+              <div
+                id="mc-panel-feed"
+                role={isDesktop ? undefined : "tabpanel"}
+                aria-labelledby={isDesktop ? undefined : "mc-mobile-tab-feed"}
+                className="space-y-3 lg:col-span-7"
               >
-                UUID: {demoSummary.currentMatchId}
-              </p>
+                {ballsError && balls.length > 0 ? (
+                  <div
+                    role="alert"
+                    className="flex flex-col gap-3 rounded-xl border border-danger/35 bg-danger-soft px-4 py-2.5 text-sm text-danger sm:flex-row sm:items-center sm:justify-between"
+                  >
+                    <span>
+                      Could not load full delivery history: {ballsError}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={retryBalls}
+                      disabled={isLoadingBalls}
+                      className="kb-btn-secondary shrink-0 px-3 py-1.5 text-xs"
+                    >
+                      <RefreshCw
+                        className={`h-3.5 w-3.5 ${isLoadingBalls ? "animate-spin" : ""}`}
+                        aria-hidden="true"
+                      />
+                      <span>Retry history</span>
+                    </button>
+                  </div>
+                ) : null}
+
+                <BallFeed
+                  balls={balls}
+                  playersById={playersById}
+                  isLoading={isLoadingBalls && balls.length === 0}
+                  error={balls.length === 0 ? ballsError : null}
+                  onRefresh={retryBalls}
+                />
+              </div>
             ) : null}
-          </article>
 
-          <article className="kb-card p-5">
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="text-sm font-medium text-ink-muted">
-                Persisted Matches
-              </h2>
-              <Database className="h-4 w-4 text-pitch" aria-hidden="true" />
-            </div>
-            <p className="mt-3 text-2xl font-bold text-ink tabular-nums">
-              {matches.length}
-            </p>
-            <p className="mt-1.5 text-xs text-ink-muted tabular-nums">
-              {liveCount} live · {completedCount} completed
-            </p>
-          </article>
+            {isDesktop || activeEngagementTab !== "feed" ? (
+              <div className="space-y-4 lg:col-span-5">
+                <div
+                  role="tablist"
+                  aria-label="Match engagement panels"
+                  onKeyDown={handleTabKeyDown}
+                  className="hidden grid-cols-3 gap-1 rounded-xl border border-line bg-surface p-1 lg:grid"
+                >
+                  {TABS.filter((tab) => !tab.desktopHidden).map((tab) => {
+                    const selected = activeEngagementTab === tab.id;
+                    return (
+                      <button
+                        key={tab.id}
+                        ref={(el) => {
+                          desktopTabRefs.current[tab.id] = el;
+                        }}
+                        id={`mc-desktop-tab-${tab.id}`}
+                        type="button"
+                        role="tab"
+                        aria-selected={selected}
+                        aria-controls={`mc-panel-${tab.id}`}
+                        tabIndex={selected ? 0 : -1}
+                        onClick={() => setSelectedTab(tab.id)}
+                        className={`rounded-lg py-2 text-xs font-semibold transition-colors ${
+                          selected
+                            ? "bg-surface-elevated text-ink ring-1 ring-line-strong"
+                            : "text-ink-muted hover:text-ink"
+                        }`}
+                      >
+                        {tab.label}
+                      </button>
+                    );
+                  })}
+                </div>
 
-          <article className="kb-card p-5 sm:col-span-2 lg:col-span-1">
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="text-sm font-medium text-ink-muted">
-                Next UI Phases
-              </h2>
-              <ShieldCheck className="h-4 w-4 text-pitch" aria-hidden="true" />
-            </div>
-            <p className="mt-3 text-sm font-semibold text-ink">
-              Foundation ready
-            </p>
-            <p className="mt-1.5 text-xs leading-relaxed text-ink-muted">
-              Scoreboard, live Socket.IO feed, commentary, predictions,
-              leaderboard, chat, and Ask the Match remain intentionally deferred
-              to the next phases.
-            </p>
-          </article>
-        </section>
+                <div
+                  id={`mc-panel-${activeEngagementTab}`}
+                  role="tabpanel"
+                  aria-labelledby={
+                    isDesktop
+                      ? `mc-desktop-tab-${activeEngagementTab}`
+                      : `mc-mobile-tab-${activeEngagementTab}`
+                  }
+                >
+                  {activeEngagementTab === "predict" ? (
+                    <div className="space-y-4">
+                      <PredictionPanel
+                        key={`${selectedMatchId ?? ""}:${user?.id ?? ""}`}
+                        match={selectedMatch}
+                        balls={balls}
+                        onPredictionSaved={handlePredictionSaved}
+                      />
+                      <LeaderboardPanel
+                        key={selectedMatchId ?? "none"}
+                        matchId={selectedMatchId}
+                        refreshKey={leaderboardRefreshKey}
+                      />
+                    </div>
+                  ) : activeEngagementTab === "chat" ? (
+                    <ChatPanel
+                      key={`${selectedMatchId ?? ""}:${user?.id ?? ""}`}
+                      match={selectedMatch}
+                      connectionStatus={connectionStatus}
+                      subscribeToChat={subscribeToChat}
+                    />
+                  ) : (
+                    <AskMatchPanel
+                      key={`${selectedMatchId ?? ""}:${user?.id ?? ""}`}
+                      matchId={selectedMatchId}
+                    />
+                  )}
+                </div>
+              </div>
+            ) : null}
+          </div>
+        </>
       ) : null}
     </div>
   );
