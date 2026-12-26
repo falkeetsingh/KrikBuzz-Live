@@ -3,6 +3,7 @@ import express from "express";
 import { isAllowedFrontendOrigin } from "./config/cors.js";
 import { errorHandler } from "./middleware/error.middleware.js";
 import authRoutes from "./modules/auth/auth.routes.js";
+import predictionRoutes from "./modules/predictions/prediction.routes.js";
 
 const app = express();
 
@@ -27,6 +28,7 @@ app.get("/api/health", (req, res) => {
 });
 
 app.use("/api/auth", authRoutes);
+app.use("/api/matches", predictionRoutes);
 
 //Error handling middleware
 app.use(errorHandler);

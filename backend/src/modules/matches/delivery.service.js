@@ -1,4 +1,6 @@
 import prisma from "../../config/database.js";
+import { overNumberForLegalBalls } from "../predictions/prediction.logic.js";
+import { scoreCompletedOver } from "../predictions/prediction.service.js";
 import { publishBall } from "../realtime/socket.server.js";
 import { calculateInningsScore } from "./scoring.js";
 
@@ -416,6 +418,15 @@ export async function recordDelivery(input) {
         completedAt: true,
       },
     });
+
+    const overNo = overNumberForLegalBalls(innings.legalBalls);
+    const overCompleted =
+      delivery.deliveryKind === "legal" &&
+      updatedScore.legalBalls > innings.legalBalls &&
+      updatedScore.legalBalls % 6 === 0;
+    if (overCompleted || completed) {
+      await scoreCompletedOver(tx, inningsId, overNo);
+    }
 
     return {
       ball: {
