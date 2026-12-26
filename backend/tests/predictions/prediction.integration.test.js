@@ -945,7 +945,7 @@ describe("match leaderboard", () => {
     expect(response.body.leaderboard).toEqual([
       { rank: 1, userId: top.id, name: top.name, points: 20 },
       { rank: 2, userId: zeroA.id, name: zeroA.name, points: 0 },
-      { rank: 3, userId: zeroB.id, name: zeroB.name, points: 0 },
+      { rank: 2, userId: zeroB.id, name: zeroB.name, points: 0 },
     ]);
 
     const otherResponse = await request(app)
@@ -966,5 +966,162 @@ describe("match leaderboard", () => {
     });
     expect(pendingRow).toEqual({ points: null, scoredAt: null });
     expect(topSecond.body.prediction.innings).toBe(2);
+  });
+});
+
+describe("GET /api/matches/:id/predictions/me", () => {
+  it("requires authentication and ignores client-supplied userId query params", async () => {
+    const fixture = await createFixture();
+    const userA = await createUser("Me User A");
+    const userB = await createUser("Me User B");
+
+    const unauth = await request(app).get(
+      `/api/matches/${fixture.matchId}/predictions/me?innings=1&overNo=1`,
+    );
+    expect(unauth.status).toBe(401);
+
+    const saved = await submitPrediction(fixture, userB, {
+      innings: 1,
+      over: 1,
+      bucket: "6-10",
+    });
+    expect(saved.status).toBe(201);
+
+    const userALookup = await request(app)
+      .get(
+        `/api/matches/${fixture.matchId}/predictions/me?innings=1&overNo=1&userId=${userB.id}`,
+      )
+      .set("Authorization", `Bearer ${tokenFor(userA)}`);
+    expect(userALookup.status).toBe(200);
+    expect(userALookup.body).toEqual({ prediction: null });
+
+    const userBLookup = await request(app)
+      .get(`/api/matches/${fixture.matchId}/predictions/me?innings=1&overNo=1`)
+      .set("Authorization", `Bearer ${tokenFor(userB)}`);
+    expect(userBLookup.status).toBe(200);
+    expect(userBLookup.body.prediction).toMatchObject({
+      id: saved.body.prediction.id,
+      matchId: fixture.matchId,
+      innings: 1,
+      over: 1,
+      bucket: "6-10",
+      points: null,
+      status: "pending",
+      locked: false,
+      canUpdate: true,
+    });
+  });
+
+  it("validates innings, overNo, and matchId strictly", async () => {
+    const fixture = await createFixture();
+    const auth = `Bearer ${tokenFor(fan)}`;
+
+    for (const query of [
+      "innings=0&overNo=1",
+      "innings=3&overNo=1",
+      "innings=1.5&overNo=1",
+      "overNo=1",
+      "innings=1&overNo=0",
+      "innings=1&overNo=21",
+      "innings=1&overNo=1.5",
+      "innings=1",
+    ]) {
+      const res = await request(app)
+        .get(`/api/matches/${fixture.matchId}/predictions/me?${query}`)
+        .set("Authorization", auth);
+      expect(res.status).toBe(400);
+    }
+
+    const badMatch = await request(app)
+      .get("/api/matches/not-a-uuid/predictions/me?innings=1&overNo=1")
+      .set("Authorization", auth);
+    expect(badMatch.status).toBe(400);
+  });
+
+  it("transitions accurately across pending, locked (wide starts over), and scored without mutating DB", async () => {
+    const fixture = await createFixture();
+    const user = await createUser("Me Lifecycle");
+    const auth = `Bearer ${tokenFor(user)}`;
+
+    const created = await submitPrediction(fixture, user, {
+      innings: 1,
+      over: 1,
+      bucket: "0-5",
+    });
+    expect(created.status).toBe(201);
+
+    const beforeRow = await prisma.prediction.findUnique({
+      where: { id: created.body.prediction.id },
+    });
+
+    // Pending before over starts.
+    const pending = await request(app)
+      .get(`/api/matches/${fixture.matchId}/predictions/me?innings=1&overNo=1`)
+      .set("Authorization", auth);
+    expect(pending.status).toBe(200);
+    expect(pending.body.prediction).toMatchObject({
+      bucket: "0-5",
+      status: "pending",
+      locked: false,
+      canUpdate: true,
+      points: null,
+      scoredAt: null,
+    });
+
+    // Wide starts and locks over 1.
+    await deliver(fixture, fixture.firstInningsId, {
+      deliveryKind: "wide",
+      batterRuns: 0,
+      extraRuns: 1,
+      wickets: 0,
+    });
+    const locked = await request(app)
+      .get(`/api/matches/${fixture.matchId}/predictions/me?innings=1&overNo=1`)
+      .set("Authorization", auth);
+    expect(locked.status).toBe(200);
+    expect(locked.body.prediction).toMatchObject({
+      bucket: "0-5",
+      status: "locked",
+      locked: true,
+      canUpdate: false,
+      points: null,
+      scoredAt: null,
+    });
+
+    const afterLockedRow = await prisma.prediction.findUnique({
+      where: { id: created.body.prediction.id },
+    });
+    expect(afterLockedRow).toEqual(beforeRow);
+
+    // Complete over 1 (total 1 run -> 0-5 bucket exact = 10 pts).
+    await deliverLegalBalls(fixture, fixture.firstInningsId, 6);
+    const scored = await request(app)
+      .get(`/api/matches/${fixture.matchId}/predictions/me?innings=1&overNo=1`)
+      .set("Authorization", auth);
+    expect(scored.status).toBe(200);
+    expect(scored.body.prediction).toMatchObject({
+      bucket: "0-5",
+      status: "scored",
+      locked: false,
+      canUpdate: false,
+      points: 10,
+    });
+    expect(scored.body.prediction.scoredAt).not.toBeNull();
+  });
+
+  it("supports the permanent demo sentinel to retrieve the active demo match prediction", async () => {
+    const existingFeed = await prisma.demoFeedState.findUnique({
+      where: { id: DEMO_FEED_ID },
+      select: { currentMatchId: true },
+    });
+    if (!existingFeed?.currentMatchId) {
+      return;
+    }
+
+    const res = await request(app)
+      .get("/api/matches/demo/predictions/me?innings=1&overNo=1")
+      .set("Authorization", `Bearer ${tokenFor(fan)}`);
+    expect(res.status).toBe(200);
+    expect(res.body).toHaveProperty("prediction");
   });
 });

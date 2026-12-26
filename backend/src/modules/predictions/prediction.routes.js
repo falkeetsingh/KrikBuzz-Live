@@ -4,10 +4,12 @@ import { requireRole } from "../../middleware/role.middleware.js";
 import {
   createPrediction,
   readLeaderboard,
+  readMyPrediction,
 } from "./prediction.controller.js";
 
 const router = Router();
 
+router.get("/:id/predictions/me", authenticate, readMyPrediction);
 router.post(
   "/:id/predictions",
   authenticate,

@@ -6,14 +6,21 @@ import {
   scorePrediction,
 } from "./prediction.logic.js";
 
+const DEMO_FEED_ID = "demo";
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const POSITIVE_INT_PATTERN = /^[1-9]\d*$/;
 const MAX_T20_OVERS = 20;
 // Prisma enum identifiers map to the public bucket labels in schema.prisma.
 const DATABASE_BUCKETS = new Map([
   ["0-5", "bucket0_5"],
   ["6-10", "bucket6_10"],
   ["11+", "bucket11_plus"],
+]);
+const PUBLIC_BUCKETS = new Map([
+  ["bucket0_5", "0-5"],
+  ["bucket6_10", "6-10"],
+  ["bucket11_plus", "11+"],
 ]);
 
 function createError(message, statusCode) {
@@ -295,6 +302,154 @@ export async function scoreCompletedOver(tx, inningsId, overNo) {
   }
 }
 
+function parseStrictInningsQuery(rawInnings) {
+  if (rawInnings === "1" || rawInnings === 1) {
+    return 1;
+  }
+  if (rawInnings === "2" || rawInnings === 2) {
+    return 2;
+  }
+  throw createError("innings must be 1 or 2", 400);
+}
+
+function parseStrictOverQuery(rawOverNo) {
+  if (typeof rawOverNo === "number") {
+    if (!Number.isInteger(rawOverNo) || rawOverNo < 1 || rawOverNo > MAX_T20_OVERS) {
+      throw createError(`overNo must be an integer from 1 through ${MAX_T20_OVERS}`, 400);
+    }
+    return rawOverNo;
+  }
+  if (typeof rawOverNo !== "string" || !POSITIVE_INT_PATTERN.test(rawOverNo)) {
+    throw createError(`overNo must be an integer from 1 through ${MAX_T20_OVERS}`, 400);
+  }
+  const value = Number(rawOverNo);
+  if (!Number.isInteger(value) || value < 1 || value > MAX_T20_OVERS) {
+    throw createError(`overNo must be an integer from 1 through ${MAX_T20_OVERS}`, 400);
+  }
+  return value;
+}
+
+export async function getMyPrediction(input, deps = {}) {
+  if (input === null || typeof input !== "object" || Array.isArray(input)) {
+    throw createError("Prediction lookup request must be an object", 400);
+  }
+
+  const userId = validateUuid(input.userId, "userId");
+  const inningsNo = parseStrictInningsQuery(input.inningsNo);
+  const overNo = parseStrictOverQuery(input.overNo);
+  const client = deps.client ?? prisma;
+
+  let resolvedMatchId;
+  let demoCurrentMatchId = null;
+  if (input.matchId === DEMO_FEED_ID) {
+    const feed = await client.demoFeedState.findUnique({
+      where: { id: DEMO_FEED_ID },
+      select: { currentMatchId: true },
+    });
+    if (!feed || !feed.currentMatchId) {
+      throw createError("Active demo match not found", 404);
+    }
+    resolvedMatchId = feed.currentMatchId;
+    demoCurrentMatchId = feed.currentMatchId;
+  } else {
+    resolvedMatchId = validateUuid(input.matchId, "matchId");
+  }
+
+  const match = await client.cricketMatch.findUnique({
+    where: { id: resolvedMatchId },
+    select: {
+      id: true,
+      status: true,
+      demoFeedId: true,
+      innings: {
+        orderBy: { inningsNo: "asc" },
+        select: { id: true, inningsNo: true, status: true },
+      },
+    },
+  });
+  if (!match) {
+    throw createError("Match not found", 404);
+  }
+
+  const innings = match.innings.find((item) => item.inningsNo === inningsNo);
+  if (!innings) {
+    return null;
+  }
+
+  const prediction = await client.prediction.findUnique({
+    where: {
+      userId_inningsId_overNo: {
+        userId,
+        inningsId: innings.id,
+        overNo,
+      },
+    },
+    select: {
+      id: true,
+      bucket: true,
+      points: true,
+      createdAt: true,
+      scoredAt: true,
+    },
+  });
+  if (!prediction) {
+    return null;
+  }
+
+  const deliveries = await client.ball.findMany({
+    where: { inningsId: innings.id },
+    orderBy: { matchSeq: "asc" },
+    select: {
+      deliveryKind: true,
+      batterRuns: true,
+      extraRuns: true,
+    },
+  });
+  const history = inspectOverHistory(deliveries);
+
+  if (match.demoFeedId !== null && demoCurrentMatchId === null) {
+    const feed = await client.demoFeedState.findUnique({
+      where: { id: match.demoFeedId },
+      select: { currentMatchId: true },
+    });
+    demoCurrentMatchId = feed?.currentMatchId ?? null;
+  }
+
+  const isCurrentMatch =
+    match.demoFeedId === null || demoCurrentMatchId === match.id;
+  const firstInningsCompleted =
+    inningsNo === 1 ||
+    match.innings.find((item) => item.inningsNo === 1)?.status === "completed";
+  const overStarted = overNo <= history.lastStartedOver;
+  const status =
+    prediction.points !== null
+      ? "scored"
+      : overStarted
+        ? "locked"
+        : "pending";
+  const canUpdate =
+    prediction.points === null &&
+    match.status === "live" &&
+    innings.status === "in_progress" &&
+    isCurrentMatch &&
+    firstInningsCompleted &&
+    overNo === history.nextUnstartedOver;
+
+  return {
+    id: prediction.id,
+    matchId: match.id,
+    innings: inningsNo,
+    over: overNo,
+    bucket: PUBLIC_BUCKETS.get(prediction.bucket) ?? prediction.bucket,
+    points: prediction.points,
+    status,
+    locked: status === "locked",
+    canUpdate,
+    createdAt: prediction.createdAt,
+    scoredAt: prediction.scoredAt,
+  };
+}
+
 export async function getMatchLeaderboard(matchId) {
   const id = validateUuid(matchId, "matchId");
   const match = await prisma.cricketMatch.findUnique({
@@ -357,8 +512,16 @@ export async function getMatchLeaderboard(matchId) {
     return left.userId < right.userId ? -1 : left.userId > right.userId ? 1 : 0;
   });
 
-  return leaderboard.map((entry, index) => ({
-    rank: index + 1,
-    ...entry,
-  }));
+  let previousPoints = null;
+  let currentRank = 0;
+  return leaderboard.map((entry, index) => {
+    if (entry.points !== previousPoints) {
+      currentRank = index + 1;
+      previousPoints = entry.points;
+    }
+    return {
+      rank: currentRank,
+      ...entry,
+    };
+  });
 }
