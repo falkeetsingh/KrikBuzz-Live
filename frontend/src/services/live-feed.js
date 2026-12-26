@@ -22,14 +22,25 @@ function getStorage(storage) {
   if (storage) {
     return storage
   }
-  if (typeof window !== 'undefined' && window.localStorage) {
-    return window.localStorage
+  if (typeof window !== 'undefined') {
+    try {
+      if (window.localStorage) {
+        return window.localStorage
+      }
+    } catch {
+      return createMemoryStorage()
+    }
   }
   return createMemoryStorage()
 }
 
 function readCursor(storage, key) {
-  const value = storage.getItem(key)
+  let value
+  try {
+    value = storage.getItem(key)
+  } catch {
+    return 0
+  }
   if (value === null) {
     return 0
   }
@@ -83,6 +94,7 @@ export function createLiveFeed({
 
   const socket = io(url, {
     autoConnect: false,
+    forceNew: true,
     path: SOCKET_PATH,
     auth: { token: getToken() },
     query: {
@@ -119,12 +131,25 @@ export function createLiveFeed({
   }
 
   function persistCursor(type, seq) {
-    const nextCursors = { ...cursors, [type]: seq }
-    storage.setItem(`${cursorKey}:${type}`, String(seq))
-    cursors[type] = nextCursors[type]
+    cursors[type] = seq
+    try {
+      storage.setItem(`${cursorKey}:${type}`, String(seq))
+    } catch {
+      // Keep the in-memory cursor authoritative for this page lifetime if
+      // localStorage is unavailable or full (e.g. private browsing / quota).
+    }
   }
 
-  async function applyEvent(event, acknowledge) {
+  function acknowledgeOnce(entry, payload) {
+    if (!entry || entry.acked) {
+      return
+    }
+    entry.acked = true
+    entry.acknowledge?.(payload)
+  }
+
+  async function applyEvent(event, acknowledge, existingEntry = null) {
+    const entry = existingEntry ?? { event, acknowledge, acked: false }
     const type = event?.type
     if (
       !['ball', 'commentary'].includes(type) ||
@@ -132,16 +157,17 @@ export function createLiveFeed({
       !Number.isSafeInteger(event.seq) ||
       event.seq < 1
     ) {
-      acknowledge?.({ error: 'invalid_event' })
+      acknowledgeOnce(entry, { error: 'invalid_event' })
       return
     }
 
     if (event.seq <= cursors[type]) {
-      acknowledge?.({ type, seq: event.seq })
+      pendingCommentary.delete(event.seq)
+      acknowledgeOnce(entry, { type, seq: event.seq })
       return
     }
     if (event.seq !== cursors[type] + 1) {
-      acknowledge?.({ error: 'sequence_gap' })
+      acknowledgeOnce(entry, { error: 'sequence_gap' })
       socket.emit(SYNC_EVENT, () => {})
       notifyStatus('recovering', { type, expected: cursors[type] + 1 })
       return
@@ -152,29 +178,37 @@ export function createLiveFeed({
       Number.isSafeInteger(event.ballSeq) &&
       event.ballSeq > cursors.ball
     ) {
-      pendingCommentary.set(event.seq, { event, acknowledge })
-      acknowledge?.({ error: 'associated_ball_not_applied' })
+      // Hold the acknowledgement until the associated ball is applied instead
+      // of sending an error ack that would cause the server to close the socket.
+      if (!pendingCommentary.has(event.seq)) {
+        pendingCommentary.set(event.seq, entry)
+      }
       socket.emit(SYNC_EVENT, () => {})
+      notifyStatus('recovering', { type, expectedBall: event.ballSeq })
       return
     }
 
     try {
       await applyToListeners(event)
+      if (type === 'commentary') {
+        pendingCommentary.delete(event.seq)
+      }
       persistCursor(type, event.seq)
-      acknowledge?.({ type, seq: event.seq })
+      acknowledgeOnce(entry, { type, seq: event.seq })
 
       if (type === 'ball') {
-        for (const [seq, pending] of pendingCommentary) {
-          if (pending.event.ballSeq <= cursors.ball) {
-            pendingCommentary.delete(seq)
-            queues.commentary = queues.commentary.then(() =>
-              applyEvent(pending.event, pending.acknowledge),
-            )
-          }
+        const ready = [...pendingCommentary.entries()]
+          .filter(([, pending]) => pending.event.ballSeq <= cursors.ball)
+          .sort((a, b) => a[0] - b[0])
+        for (const [seq, pending] of ready) {
+          pendingCommentary.delete(seq)
+          queues.commentary = queues.commentary.then(() =>
+            applyEvent(pending.event, pending.acknowledge, pending),
+          )
         }
       }
     } catch (error) {
-      acknowledge?.({ error: 'event_application_failed' })
+      acknowledgeOnce(entry, { error: 'event_application_failed' })
       notifyStatus('application-error', { event, error })
     }
   }

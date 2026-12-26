@@ -224,4 +224,58 @@ describe("frontend live-feed client", () => {
     },
     15_000,
   );
+
+  it("keeps applying and acknowledging events in memory when localStorage.setItem throws", async () => {
+    const acks = [];
+    const fixture = await createSocketFixture((socket) => {
+      socket.emit("feed:event", makeEvent("ball", 1), (ack) => {
+        acks.push(ack);
+      });
+    });
+    const throwingStorage = {
+      getItem: () => null,
+      setItem: () => {
+        throw new Error("QuotaExceededError");
+      },
+    };
+    const client = createClient(fixture.url, throwingStorage);
+
+    client.feed.connect();
+    await waitFor(() => acks.length === 1);
+    expect(acks[0]).toEqual({ type: "ball", seq: 1 });
+    expect(client.feed.getCursors().ball).toBe(1);
+    expect(client.applied).toHaveLength(1);
+    client.feed.close();
+  });
+
+  it("buffers out-of-order commentary without sending an error ack and acks once after its ball arrives", async () => {
+    const commentaryAcks = [];
+    const fixture = await createSocketFixture((socket) => {
+      let sent = false;
+      socket.emit(
+        "feed:event",
+        makeEvent("commentary", 1, { ballSeq: 1 }),
+        (ack) => {
+          commentaryAcks.push(ack);
+        },
+      );
+      socket.on("feed:sync", () => {
+        if (sent) {
+          return;
+        }
+        sent = true;
+        socket.emit("feed:event", makeEvent("ball", 1), () => {});
+      });
+    });
+    const client = createClient(fixture.url, createStorage());
+
+    client.feed.connect();
+    await waitFor(() => commentaryAcks.length === 1 && client.feed.getCursors().commentary === 1);
+    expect(commentaryAcks).toEqual([{ type: "commentary", seq: 1 }]);
+    expect(client.applied.map(({ type, seq }) => [type, seq])).toEqual([
+      ["ball", 1],
+      ["commentary", 1],
+    ]);
+    client.feed.close();
+  });
 });

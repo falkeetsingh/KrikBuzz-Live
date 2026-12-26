@@ -12,9 +12,13 @@ export function setUnauthorizedHandler(handler) {
   };
 }
 
-function buildApiUrl(path, query) {
+function buildApiUrl(path, query, baseUrl = API_BASE_URL) {
+  const normalizedBase =
+    typeof baseUrl === "string" && baseUrl.trim().length > 0
+      ? baseUrl.trim().replace(/\/+$/, "")
+      : API_BASE_URL;
   const normalizedPath = path.startsWith("/") ? path : `/${path}`;
-  const url = `${API_BASE_URL}${normalizedPath}`;
+  const url = `${normalizedBase}${normalizedPath}`;
   if (!query) {
     return url;
   }
@@ -50,7 +54,7 @@ export function createApiError(message, status) {
 
 export async function apiRequest(
   path,
-  { method = "GET", body, token, query, signal, headers } = {},
+  { method = "GET", body, token, query, signal, headers, baseUrl } = {},
 ) {
   const requestHeaders = { ...headers };
   const normalizedToken =
@@ -63,7 +67,7 @@ export async function apiRequest(
     requestHeaders["Content-Type"] = "application/json";
   }
 
-  const response = await fetch(buildApiUrl(path, query), {
+  const response = await fetch(buildApiUrl(path, query, baseUrl), {
     method,
     headers: requestHeaders,
     body: hasBody ? JSON.stringify(body) : undefined,

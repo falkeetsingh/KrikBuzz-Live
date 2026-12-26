@@ -1,31 +1,54 @@
-function buildMatchUrl(apiBaseUrl, matchId, suffix) {
-  if (typeof apiBaseUrl !== "string" || apiBaseUrl.length === 0) {
-    throw new TypeError("apiBaseUrl is required");
-  }
-  if (typeof matchId !== "string" || matchId.length === 0) {
+import { apiRequest } from "./api.js";
+
+function assertMatchId(matchId) {
+  if (typeof matchId !== "string" || matchId.trim().length === 0) {
     throw new TypeError("matchId is required");
   }
-
-  return `${apiBaseUrl.replace(/\/+$/, "")}/api/matches/${encodeURIComponent(matchId)}${suffix}`;
+  return encodeURIComponent(matchId.trim());
 }
 
-async function requestJson(url, token, options = {}) {
-  if (typeof token !== "string" || token.length === 0) {
+function assertToken(token) {
+  if (typeof token !== "string" || token.trim().length === 0) {
     throw new TypeError("token is required");
   }
+  return token;
+}
 
-  const response = await fetch(url, {
-    ...options,
-    headers: {
-      ...options.headers,
-      Authorization: `Bearer ${token}`,
-    },
-  });
-  const body = await response.json();
-  if (!response.ok) {
-    throw new Error(body.message || "Prediction request failed");
+function assertInnings(innings) {
+  if (innings !== 1 && innings !== 2) {
+    throw new TypeError("innings must be 1 or 2");
   }
-  return body;
+  return innings;
+}
+
+function assertOverNo(overNo) {
+  if (!Number.isInteger(overNo) || overNo < 1 || overNo > 20) {
+    throw new TypeError("overNo must be an integer from 1 through 20");
+  }
+  return overNo;
+}
+
+export async function fetchMyPrediction({
+  apiBaseUrl,
+  matchId,
+  innings,
+  overNo,
+  token,
+  signal,
+}) {
+  const data = await apiRequest(
+    `/api/matches/${assertMatchId(matchId)}/predictions/me`,
+    {
+      query: {
+        innings: assertInnings(innings),
+        overNo: assertOverNo(overNo),
+      },
+      token: assertToken(token),
+      signal,
+      baseUrl: apiBaseUrl,
+    },
+  );
+  return data?.prediction ?? null;
 }
 
 export async function submitPrediction({
@@ -35,23 +58,34 @@ export async function submitPrediction({
   innings,
   over,
   bucket,
+  signal,
 }) {
-  const body = await requestJson(
-    buildMatchUrl(apiBaseUrl, matchId, "/predictions"),
-    token,
+  const data = await apiRequest(
+    `/api/matches/${assertMatchId(matchId)}/predictions`,
     {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ innings, over, bucket }),
+      body: { innings, over, bucket },
+      token: assertToken(token),
+      signal,
+      baseUrl: apiBaseUrl,
     },
   );
-  return body.prediction;
+  return data?.prediction;
 }
 
-export async function fetchLeaderboard({ apiBaseUrl, matchId, token }) {
-  const body = await requestJson(
-    buildMatchUrl(apiBaseUrl, matchId, "/leaderboard"),
-    token,
+export async function fetchLeaderboard({
+  apiBaseUrl,
+  matchId,
+  token,
+  signal,
+}) {
+  const data = await apiRequest(
+    `/api/matches/${assertMatchId(matchId)}/leaderboard`,
+    {
+      token: assertToken(token),
+      signal,
+      baseUrl: apiBaseUrl,
+    },
   );
-  return body.leaderboard;
+  return data?.leaderboard ?? [];
 }
