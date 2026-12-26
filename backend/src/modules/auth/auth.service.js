@@ -6,6 +6,8 @@ const SALT_ROUNDS = 12;
 const MIN_PASSWORD_LENGTH = 8;
 const MAX_PASSWORD_BYTES = 72;
 const INVALID_CREDENTIALS_MESSAGE = "Invalid email or password";
+const UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function createError(message, statusCode) {
   return Object.assign(new Error(message), { statusCode });
@@ -61,6 +63,57 @@ function getJwtSecret() {
   }
 
   return process.env.JWT_SECRET;
+}
+
+function authenticationError(message, statusCode) {
+  return Object.assign(new Error(message), { statusCode });
+}
+
+export async function authenticateToken(token) {
+  if (typeof token !== "string" || token.length === 0) {
+    throw authenticationError("Authentication required", 401);
+  }
+
+  const secret = process.env.JWT_SECRET;
+  if (!secret) {
+    throw authenticationError("Authentication service is not configured", 500);
+  }
+
+  let payload;
+  try {
+    payload = jwt.verify(token, secret);
+  } catch {
+    throw authenticationError("Authentication required", 401);
+  }
+
+  if (
+    typeof payload !== "object" ||
+    payload === null ||
+    typeof payload.sub !== "string" ||
+    !UUID_PATTERN.test(payload.sub)
+  ) {
+    throw authenticationError("Authentication required", 401);
+  }
+
+  let user;
+  try {
+    user = await prisma.appUser.findUnique({
+      where: { id: payload.sub.toLowerCase() },
+      select: { id: true, name: true, email: true, role: true },
+    });
+  } catch {
+    throw authenticationError("Authentication service is unavailable", 500);
+  }
+
+  if (!user) {
+    throw authenticationError("Authentication required", 401);
+  }
+
+  return {
+    user,
+    expiresAt:
+      typeof payload.exp === "number" ? payload.exp * 1_000 : null,
+  };
 }
 
 function createToken(userId) {

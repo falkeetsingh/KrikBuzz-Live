@@ -1,4 +1,5 @@
 import prisma from "../../config/database.js";
+import { publishBall } from "../realtime/socket.server.js";
 import { calculateInningsScore } from "./scoring.js";
 
 const DELIVERY_KINDS = new Set(["legal", "wide", "no_ball"]);
@@ -202,7 +203,7 @@ export async function recordDelivery(input) {
   const inningsId = input.inningsId.toLowerCase();
   const { delivery } = input;
 
-  return prisma.$transaction(async (tx) => {
+  const result = await prisma.$transaction(async (tx) => {
     const matchLookup = await tx.$queryRaw`
       SELECT "demo_feed_id" AS "demoFeedId"
       FROM "cricket_match"
@@ -435,4 +436,12 @@ export async function recordDelivery(input) {
       },
     };
   });
+
+  try {
+    publishBall(result.ball);
+  } catch (error) {
+    console.error("Delivery committed but realtime publication failed:", error);
+  }
+
+  return result;
 }

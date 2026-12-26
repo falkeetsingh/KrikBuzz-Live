@@ -1,5 +1,6 @@
 import cors from "cors";
 import express from "express";
+import { isAllowedFrontendOrigin } from "./config/cors.js";
 import { errorHandler } from "./middleware/error.middleware.js";
 import authRoutes from "./modules/auth/auth.routes.js";
 
@@ -8,7 +9,12 @@ const app = express();
 //CORS middleware
 app.use(
   cors({
-    origin: "http://localhost:5173",
+    origin(origin, callback) {
+      if (isAllowedFrontendOrigin(origin)) {
+        return callback(null, true);
+      }
+      return callback(new Error("Origin is not allowed"));
+    },
   }),
 );
 

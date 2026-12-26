@@ -1,8 +1,4 @@
-import jwt from "jsonwebtoken";
-import prisma from "../config/database.js";
-
-const UUID_PATTERN =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+import { authenticateToken } from "../modules/auth/auth.service.js";
 
 function createError(message, statusCode) {
   return Object.assign(new Error(message), { statusCode });
@@ -22,46 +18,11 @@ export async function authenticate(req, res, next) {
     return unauthorized(next);
   }
 
-  const secret = process.env.JWT_SECRET;
-  if (!secret) {
-    return next(createError("Authentication service is not configured", 500));
-  }
-
-  let payload;
   try {
-    payload = jwt.verify(match[1], secret);
-  } catch {
-    return unauthorized(next);
+    const { user } = await authenticateToken(match[1]);
+    req.user = user;
+    return next();
+  } catch (error) {
+    return next(createError(error.message, error.statusCode ?? 500));
   }
-
-  if (
-    typeof payload !== "object" ||
-    payload === null ||
-    typeof payload.sub !== "string" ||
-    !UUID_PATTERN.test(payload.sub)
-  ) {
-    return unauthorized(next);
-  }
-
-  let user;
-  try {
-    user = await prisma.appUser.findUnique({
-      where: { id: payload.sub },
-      select: {
-        id: true,
-        name: true,
-        email: true,
-        role: true,
-      },
-    });
-  } catch {
-    return next(createError("Authentication service is unavailable", 500));
-  }
-
-  if (!user) {
-    return unauthorized(next);
-  }
-
-  req.user = user;
-  return next();
 }
