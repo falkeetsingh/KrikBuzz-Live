@@ -5,6 +5,8 @@ import prisma from "../../config/database.js";
 const SALT_ROUNDS = 12;
 const MIN_PASSWORD_LENGTH = 8;
 const MAX_PASSWORD_BYTES = 72;
+const MAX_NAME_LENGTH = 80;
+const JWT_ALGORITHM = "HS256";
 const INVALID_CREDENTIALS_MESSAGE = "Invalid email or password";
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -24,6 +26,10 @@ function validateSignupInput(body) {
 
   if (typeof body.name !== "string" || body.name.trim().length === 0) {
     throw createError("Name is required", 400);
+  }
+
+  if (body.name.trim().length > MAX_NAME_LENGTH) {
+    throw createError(`Name must not exceed ${MAX_NAME_LENGTH} characters`, 400);
   }
 
   if (
@@ -81,7 +87,7 @@ export async function authenticateToken(token) {
 
   let payload;
   try {
-    payload = jwt.verify(token, secret);
+    payload = jwt.verify(token, secret, { algorithms: [JWT_ALGORITHM] });
   } catch {
     throw authenticationError("Authentication required", 401);
   }
@@ -121,6 +127,7 @@ function createToken(userId) {
   const expiresIn = process.env.JWT_EXPIRES_IN || "1h";
 
   return jwt.sign({}, secret, {
+    algorithm: JWT_ALGORITHM,
     subject: userId,
     expiresIn,
   });
@@ -180,7 +187,12 @@ export async function loginUser(body) {
   getJwtSecret();
 
   const user = await prisma.appUser.findFirst({
-    where: { email },
+    where: {
+      email: {
+        equals: email,
+        mode: "insensitive",
+      },
+    },
   });
 
   if (!user || !(await bcrypt.compare(password, user.passwordHash))) {

@@ -9,6 +9,7 @@ const EVENT_NAME = "feed:event";
 const SYNC_EVENT = "feed:sync";
 const RECONCILIATION_INTERVAL_MS = 5_000;
 const CLIENT_ACK_TIMEOUT_MS = 10_000;
+const MAX_TIMEOUT_MS = 2_147_483_647;
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const USER_ROLES = new Set(["fan", "admin"]);
@@ -454,6 +455,7 @@ export function createSocketServer(httpServer, options = {}) {
   }
   const reconciliationIntervalMs =
     options.reconciliationIntervalMs ?? RECONCILIATION_INTERVAL_MS;
+  const maxTimeoutMs = options.maxTimeoutMs ?? MAX_TIMEOUT_MS;
   getFrontendOrigins();
 
   const io = new Server(httpServer, {
@@ -463,7 +465,9 @@ export function createSocketServer(httpServer, options = {}) {
         if (isAllowedFrontendOrigin(origin)) {
           return callback(null, true);
         }
-        return callback(new Error("Origin is not allowed"));
+        return callback(
+          Object.assign(new Error("Origin is not allowed"), { statusCode: 403 }),
+        );
       },
     },
   });
@@ -524,15 +528,28 @@ export function createSocketServer(httpServer, options = {}) {
 
       const expiresAt = socket.data.feedAuthentication.expiresAt;
       if (expiresAt !== null) {
-        const delay = expiresAt - Date.now();
-        if (delay <= 0) {
+        const scheduleExpiry = () => {
+          if (subscriber.closed || subscriber.failed) {
+            return;
+          }
+          const remaining = expiresAt - Date.now();
+          if (remaining <= 0) {
+            socket.emit("feed:error", { code: "TOKEN_EXPIRED" });
+            setImmediate(() => socket.conn.close());
+            return;
+          }
+          const delay = Math.min(remaining, maxTimeoutMs);
+          subscriber.expiryTimer = setTimeout(() => {
+            subscriber.expiryTimer = null;
+            scheduleExpiry();
+          }, delay);
+          subscriber.expiryTimer.unref?.();
+        };
+
+        if (expiresAt - Date.now() <= 0) {
           throw createError("Authentication token has expired", "TOKEN_EXPIRED");
         }
-        subscriber.expiryTimer = setTimeout(() => {
-          socket.emit("feed:error", { code: "TOKEN_EXPIRED" });
-          setImmediate(() => socket.conn.close());
-        }, delay);
-        subscriber.expiryTimer.unref?.();
+        scheduleExpiry();
       }
 
       socket.on(SYNC_EVENT, (acknowledge) => {

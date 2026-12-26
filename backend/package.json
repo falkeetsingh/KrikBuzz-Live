@@ -7,9 +7,10 @@
     "test": "node --experimental-vm-modules ./node_modules/jest/bin/jest.js --runInBand",
     "test:watch": "node --experimental-vm-modules ./node_modules/jest/bin/jest.js --watch",
     "db:seed": "prisma db seed --config prisma7.config.ts",
+    "db:bootstrap": "node prisma/bootstrap.js",
     "postinstall": "prisma skills sync || exit 0",
-    "dev": "nodemon src/server.js",
-    "start": "node src/server.js"
+    "dev": "nodemon --exec tsx src/server.js",
+    "start": "tsx src/server.js"
   },
   "keywords": [],
   "author": "",

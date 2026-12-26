@@ -1,4 +1,5 @@
 import prisma from "../../config/database.js";
+import { recordDelivery } from "./delivery.service.js";
 
 const DEMO_FEED_ID = "demo";
 const DEFAULT_MATCH_LIMIT = 20;
@@ -427,4 +428,83 @@ export async function getMatchBalls(matchId, options = {}, deps = {}) {
     nextSince:
       balls.length > 0 ? balls[balls.length - 1].seq : Number(since),
   };
+}
+
+export async function simulateDeliveryForMatch(matchId, body, deps = {}) {
+  if (typeof matchId !== "string" || !UUID_PATTERN.test(matchId)) {
+    throw createError("matchId must be a valid UUID", 400);
+  }
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    throw createError("Request body must be an object", 400);
+  }
+
+  const delivery = body.delivery ?? body;
+  if (!delivery || typeof delivery !== "object" || Array.isArray(delivery)) {
+    throw createError("delivery must be an object", 400);
+  }
+
+  const normalizedMatchId = matchId.toLowerCase();
+  const client = deps.client ?? prisma;
+  const persistDelivery = deps.recordDelivery ?? recordDelivery;
+
+  const match = await client.cricketMatch.findUnique({
+    where: { id: normalizedMatchId },
+    select: {
+      id: true,
+      status: true,
+      demoFeedId: true,
+      innings: {
+        orderBy: { inningsNo: "asc" },
+        select: { id: true, inningsNo: true, status: true },
+      },
+    },
+  });
+  if (!match) {
+    throw createError("Match not found", 404);
+  }
+  if (match.demoFeedId !== null) {
+    throw createError(
+      "Cannot manually simulate a delivery for a demo-managed match",
+      409,
+    );
+  }
+  if (match.status !== "live") {
+    throw createError("Cannot record a delivery for a non-live match", 409);
+  }
+
+  let inningsId = body.inningsId;
+  if (inningsId !== undefined && inningsId !== null) {
+    if (typeof inningsId !== "string" || !UUID_PATTERN.test(inningsId)) {
+      throw createError("inningsId must be a valid UUID", 400);
+    }
+    inningsId = inningsId.toLowerCase();
+  } else {
+    const activeInnings = match.innings.find(
+      (inning) => inning.status === "in_progress",
+    );
+    if (!activeInnings) {
+      throw createError("Match has no active innings in progress", 409);
+    }
+    inningsId = activeInnings.id;
+  }
+
+  return persistDelivery({
+    matchId: normalizedMatchId,
+    inningsId,
+    delivery: {
+      deliveryKind: delivery.deliveryKind,
+      batterRuns: delivery.batterRuns,
+      extraRuns: delivery.extraRuns,
+      wickets: delivery.wickets,
+      ...(delivery.strikerPlayerId !== undefined
+        ? { strikerPlayerId: delivery.strikerPlayerId }
+        : {}),
+      ...(delivery.nonStrikerPlayerId !== undefined
+        ? { nonStrikerPlayerId: delivery.nonStrikerPlayerId }
+        : {}),
+      ...(delivery.bowlerPlayerId !== undefined
+        ? { bowlerPlayerId: delivery.bowlerPlayerId }
+        : {}),
+    },
+  });
 }

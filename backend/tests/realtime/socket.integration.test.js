@@ -734,4 +734,19 @@ describe("Socket.IO delivery, replay, and recovery", () => {
     ]);
     expect(secondInnings).toBeDefined();
   });
+
+  it("keeps a socket connected when JWT expiry exceeds the 32-bit setTimeout limit (F4)", async () => {
+    const match = await createActualMatch();
+    const longLivedToken = createToken(fan.id, {}, { expiresIn: "30d" });
+    const client = makeClient({
+      matchId: match.matchId,
+      token: longLivedToken,
+    });
+
+    await client.connected;
+    await new Promise((resolve) => setTimeout(resolve, 150));
+
+    expect(client.socket.connected).toBe(true);
+    expect(client.feedErrors).toEqual([]);
+  });
 });

@@ -598,4 +598,46 @@ describe("demo simulator scheduling and lifecycle", () => {
       error,
     );
   });
+
+  it("retries transient database errors with backoff, re-recovers state, and resumes", async () => {
+    jest.useFakeTimers();
+    const { recovery } = createRecovery();
+    const runtime = createRuntime(recovery);
+    const recoverDemoMatch = jest.fn(async () => runtime.currentRecovery);
+    const transientError = Object.assign(new Error("connection reset"), {
+      code: "P1017",
+    });
+    const recordDelivery = jest
+      .fn()
+      .mockRejectedValueOnce(transientError)
+      .mockImplementation((input) => runtime.recordDelivery(input));
+    const logger = { error: jest.fn(), warn: jest.fn() };
+
+    stopSimulator = await startDemoSimulator(recovery, {
+      ...runtime,
+      recordDelivery,
+      recoverDemoMatch,
+      tickIntervalMs: 10,
+      transientBackoffBaseMs: 25,
+      transientBackoffMaxMs: 100,
+      random: () => 0.5,
+      logger,
+    });
+
+    await jest.advanceTimersByTimeAsync(10);
+    expect(recordDelivery).toHaveBeenCalledTimes(1);
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+    expect(logger.error).not.toHaveBeenCalled();
+
+    // Still waiting for backoff delay.
+    await jest.advanceTimersByTimeAsync(10);
+    expect(recordDelivery).toHaveBeenCalledTimes(1);
+
+    // Backoff fires: recovers state and succeeds without duplicating ball seq 1.
+    await jest.advanceTimersByTimeAsync(15);
+    expect(recoverDemoMatch).toHaveBeenCalledTimes(1);
+    expect(recordDelivery).toHaveBeenCalledTimes(2);
+    expect(runtime.histories.get(recovery.match.id)).toHaveLength(1);
+    expect(runtime.histories.get(recovery.match.id)[0].matchSeq).toBe(1n);
+  });
 });

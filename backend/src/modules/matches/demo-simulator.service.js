@@ -5,10 +5,50 @@ import { recoverDemoMatch } from "./demo-recovery.service.js";
 import { transitionDemoMatch } from "./demo-match.service.js";
 
 const TICK_INTERVAL_MS = 1_000;
+const DEFAULT_TRANSIENT_BACKOFF_BASE_MS = 1_000;
+const DEFAULT_TRANSIENT_BACKOFF_MAX_MS = 15_000;
 const MAX_OVERS = 20;
 const MAX_WICKETS = 10;
 const MAX_OVERS_PER_BOWLER = 4;
 const BOWLER_ROLES = new Set(["bowler", "all_rounder"]);
+const TRANSIENT_ERROR_CODES = new Set([
+  "P1001",
+  "P1002",
+  "P1008",
+  "P1017",
+  "P2024",
+  "P2028",
+  "P2034",
+  "08000",
+  "08003",
+  "08006",
+  "40001",
+  "40P01",
+  "53300",
+  "57P01",
+  "57P02",
+  "57P03",
+  "ECONNREFUSED",
+  "ECONNRESET",
+  "ETIMEDOUT",
+  "ENOTFOUND",
+  "EAI_AGAIN",
+]);
+
+export function isTransientSimulatorError(error) {
+  if (!error) {
+    return false;
+  }
+  if (error.transient === true) {
+    return true;
+  }
+  const code = error.code ?? error.cause?.code;
+  if (typeof code === "string" && TRANSIENT_ERROR_CODES.has(code)) {
+    return true;
+  }
+  const metaCode = error.meta?.code;
+  return typeof metaCode === "string" && TRANSIENT_ERROR_CODES.has(metaCode);
+}
 
 let activeSimulator = null;
 
@@ -446,6 +486,10 @@ export async function startDemoSimulator(recovery, dependencies = {}) {
     clearTimeout: dependencies.clearTimeout ?? globalThis.clearTimeout,
     logger: dependencies.logger ?? console,
     tickIntervalMs: dependencies.tickIntervalMs ?? TICK_INTERVAL_MS,
+    transientBackoffBaseMs:
+      dependencies.transientBackoffBaseMs ?? DEFAULT_TRANSIENT_BACKOFF_BASE_MS,
+    transientBackoffMaxMs:
+      dependencies.transientBackoffMaxMs ?? DEFAULT_TRANSIENT_BACKOFF_MAX_MS,
   };
   if (
     !Number.isInteger(runtime.tickIntervalMs) ||
@@ -460,6 +504,8 @@ export async function startDemoSimulator(recovery, dependencies = {}) {
     running: false,
     timer: null,
     context: null,
+    needsRecovery: false,
+    consecutiveTransientErrors: 0,
     stop: null,
   };
   instance.stop = () => {
@@ -477,13 +523,13 @@ export async function startDemoSimulator(recovery, dependencies = {}) {
   };
   activeSimulator = instance;
 
-  const scheduleNext = () => {
+  const scheduleNext = (delayMs = runtime.tickIntervalMs) => {
     if (instance.stopped) {
       return;
     }
     instance.timer = runtime.setTimeout(() => {
       void runTick();
-    }, runtime.tickIntervalMs);
+    }, delayMs);
   };
 
   const initialize = async (recovered) => {
@@ -501,7 +547,20 @@ export async function startDemoSimulator(recovery, dependencies = {}) {
       return;
     }
     instance.running = true;
+    let nextDelayMs = runtime.tickIntervalMs;
     try {
+      if (instance.needsRecovery) {
+        const recovered = await runtime.recoverDemoMatch();
+        if (recovered.state === "completed") {
+          await runtime.transitionDemoMatch();
+          const transitioned = await runtime.recoverDemoMatch();
+          instance.context = await initialize(transitioned);
+        } else {
+          instance.context = await initialize(recovered);
+        }
+        instance.needsRecovery = false;
+      }
+
       const { recovery, activeState } = instance.context;
       const delivery = generateDelivery(activeState, runtime.random);
       const expectedMatchSeq = instance.context.lastBallSeq + 1n;
@@ -555,12 +614,27 @@ export async function startDemoSimulator(recovery, dependencies = {}) {
         secondState.targetRuns = activeState.runs;
         instance.context.activeState = secondState;
       }
+      instance.consecutiveTransientErrors = 0;
     } catch (error) {
-      runtime.logger.error("Demo simulator stopped after an error:", error);
-      instance.stop();
+      if (isTransientSimulatorError(error)) {
+        instance.consecutiveTransientErrors += 1;
+        instance.needsRecovery = true;
+        nextDelayMs = Math.min(
+          runtime.transientBackoffMaxMs,
+          runtime.transientBackoffBaseMs *
+            2 ** Math.max(instance.consecutiveTransientErrors - 1, 0),
+        );
+        runtime.logger.warn?.(
+          `Demo simulator encountered a transient error (attempt ${instance.consecutiveTransientErrors}); retrying in ${nextDelayMs}ms:`,
+          error,
+        );
+      } else {
+        runtime.logger.error("Demo simulator stopped after an error:", error);
+        instance.stop();
+      }
     } finally {
       instance.running = false;
-      scheduleNext();
+      scheduleNext(nextDelayMs);
     }
   };
 
