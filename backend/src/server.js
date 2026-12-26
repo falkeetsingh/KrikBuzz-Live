@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import app from "./app.js";
 import prisma from "./config/database.js";
+import { startCommentaryProcessor as startDefaultCommentaryProcessor } from "./modules/ai-commentary/commentary-processor.service.js";
 import { recoverDemoMatch } from "./modules/matches/demo-recovery.service.js";
 import { transitionDemoMatch } from "./modules/matches/demo-match.service.js";
 import { startDemoSimulator } from "./modules/matches/demo-simulator.service.js";
@@ -15,9 +16,12 @@ export async function startServer(options = {}) {
   const recover = options.recoverDemoMatch ?? recoverDemoMatch;
   const transition = options.transitionDemoMatch ?? transitionDemoMatch;
   const startSimulator = options.startDemoSimulator ?? startDemoSimulator;
+  const startCommentary =
+    options.startCommentaryProcessor ?? startDefaultCommentaryProcessor;
   const attachSocketServer = options.createSocketServer ?? createSocketServer;
   const httpServer = createServer(app);
   let realtime = null;
+  let commentaryProcessor = null;
   let stopSimulator = null;
   let simulatorStopped = false;
   let shutdownPromise = null;
@@ -40,6 +44,14 @@ export async function startServer(options = {}) {
         stopSimulatorOnce();
       } catch (error) {
         cleanupErrors.push(error);
+      }
+      if (commentaryProcessor) {
+        try {
+          await commentaryProcessor.stop();
+        } catch (error) {
+          cleanupErrors.push(error);
+        }
+        commentaryProcessor = null;
       }
       if (realtime) {
         try {
@@ -85,6 +97,7 @@ export async function startServer(options = {}) {
     }
 
     realtime = attachSocketServer(httpServer);
+    commentaryProcessor = await startCommentary({ logger });
     stopSimulator = await startSimulator(recovery);
     httpServer.once("close", stopSimulatorOnce);
 

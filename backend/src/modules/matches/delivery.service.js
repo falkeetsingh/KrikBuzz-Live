@@ -1,4 +1,5 @@
 import prisma from "../../config/database.js";
+import { wakeCommentaryProcessor } from "../ai-commentary/commentary-processor.service.js";
 import { overNumberForLegalBalls } from "../predictions/prediction.logic.js";
 import { scoreCompletedOver } from "../predictions/prediction.service.js";
 import { publishBall } from "../realtime/socket.server.js";
@@ -452,6 +453,12 @@ export async function recordDelivery(input) {
     publishBall(result.ball);
   } catch (error) {
     console.error("Delivery committed but realtime publication failed:", error);
+  }
+
+  try {
+    wakeCommentaryProcessor();
+  } catch (error) {
+    console.error("Delivery committed but commentary wake failed:", error);
   }
 
   return result;
