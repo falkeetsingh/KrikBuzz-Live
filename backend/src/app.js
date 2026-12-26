@@ -5,6 +5,7 @@ import { errorHandler } from "./middleware/error.middleware.js";
 import aiRoutes from "./modules/ai/ai.routes.js";
 import authRoutes from "./modules/auth/auth.routes.js";
 import chatRoutes from "./modules/chat/chat.routes.js";
+import matchRoutes from "./modules/matches/match.routes.js";
 import predictionRoutes from "./modules/predictions/prediction.routes.js";
 
 const app = express();
@@ -30,6 +31,7 @@ app.get("/api/health", (req, res) => {
 });
 
 app.use("/api/auth", authRoutes);
+app.use("/api/matches", matchRoutes);
 app.use("/api/matches", predictionRoutes);
 app.use("/api/matches", chatRoutes);
 app.use("/api/matches", aiRoutes);
