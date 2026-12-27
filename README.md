@@ -48,10 +48,12 @@ frontend/
 | `FRONTEND_ORIGINS` | Yes (prod) | `http://localhost:5173` | Comma-separated allowed CORS/Socket.IO origins |
 | `PORT` | No | `5000` | HTTP server port |
 | `GEMINI_API_KEY` | For AI | — | Google Gemini API key (missing pauses commentary; moderation fails closed with 503) |
-| `GEMINI_MODEL` | No | `gemini-3.5-flash-lite` | Gemini model ID (verify availability in your Google project) |
+| `GEMINI_MODEL` | No | `gemma-4-26b-a4b-it` | AI model ID (verify availability in your Google AI Studio project) |
 | `GEMINI_MODERATION_TIMEOUT_MS` | No | `5000` | Moderation request timeout |
-| `GEMINI_COMMENTARY_TIMEOUT_MS` | No | `8000` | Commentary generation timeout |
+| `GEMINI_COMMENTARY_TIMEOUT_MS` | No | `12000` | Commentary batch generation timeout |
+| `GEMINI_COMMENTARY_MAX_OUTPUT_TOKENS` | No | `1024` | Max output tokens per commentary batch |
 | `GEMINI_ASK_TIMEOUT_MS` | No | `8000` | Ask the Match timeout |
+| `SIMULATOR_TICK_INTERVAL_MS` | No | `2000` | Demo simulator delivery interval in ms (`500`–`3000`) |
 | `COMMENTARY_PROCESSOR_ENABLED` | No | `true` | Set to `false` to disable background commentary worker |
 
 ### Frontend (`frontend/.env`)

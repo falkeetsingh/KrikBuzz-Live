@@ -4,7 +4,44 @@ import { recordDelivery } from "./delivery.service.js";
 import { recoverDemoMatch } from "./demo-recovery.service.js";
 import { transitionDemoMatch } from "./demo-match.service.js";
 
-const TICK_INTERVAL_MS = 1_000;
+export const DEFAULT_TICK_INTERVAL_MS = 2_000;
+export const MIN_TICK_INTERVAL_MS = 500;
+export const MAX_TICK_INTERVAL_MS = 3_000;
+const POSITIVE_INT_PATTERN = /^[1-9]\d*$/;
+
+export function resolveConfiguredTickIntervalMs(
+  rawValue = process.env.SIMULATOR_TICK_INTERVAL_MS,
+) {
+  if (rawValue === undefined || rawValue === "") {
+    return DEFAULT_TICK_INTERVAL_MS;
+  }
+
+  let parsed;
+  if (typeof rawValue === "number") {
+    parsed = rawValue;
+  } else if (
+    typeof rawValue === "string" &&
+    POSITIVE_INT_PATTERN.test(rawValue.trim())
+  ) {
+    parsed = Number(rawValue.trim());
+  } else {
+    throw createError(
+      `SIMULATOR_TICK_INTERVAL_MS must be an integer between ${MIN_TICK_INTERVAL_MS} and ${MAX_TICK_INTERVAL_MS} ms`,
+    );
+  }
+
+  if (
+    !Number.isInteger(parsed) ||
+    parsed < MIN_TICK_INTERVAL_MS ||
+    parsed > MAX_TICK_INTERVAL_MS
+  ) {
+    throw createError(
+      `SIMULATOR_TICK_INTERVAL_MS must be an integer between ${MIN_TICK_INTERVAL_MS} and ${MAX_TICK_INTERVAL_MS} ms`,
+    );
+  }
+
+  return parsed;
+}
 const DEFAULT_TRANSIENT_BACKOFF_BASE_MS = 1_000;
 const DEFAULT_TRANSIENT_BACKOFF_MAX_MS = 15_000;
 const MAX_OVERS = 20;
@@ -485,7 +522,10 @@ export async function startDemoSimulator(recovery, dependencies = {}) {
     setTimeout: dependencies.setTimeout ?? globalThis.setTimeout,
     clearTimeout: dependencies.clearTimeout ?? globalThis.clearTimeout,
     logger: dependencies.logger ?? console,
-    tickIntervalMs: dependencies.tickIntervalMs ?? TICK_INTERVAL_MS,
+    tickIntervalMs:
+      dependencies.tickIntervalMs !== undefined
+        ? dependencies.tickIntervalMs
+        : resolveConfiguredTickIntervalMs(),
     transientBackoffBaseMs:
       dependencies.transientBackoffBaseMs ?? DEFAULT_TRANSIENT_BACKOFF_BASE_MS,
     transientBackoffMaxMs:
@@ -493,10 +533,12 @@ export async function startDemoSimulator(recovery, dependencies = {}) {
   };
   if (
     !Number.isInteger(runtime.tickIntervalMs) ||
-    runtime.tickIntervalMs < 0 ||
-    runtime.tickIntervalMs > 3_000
+    runtime.tickIntervalMs < (dependencies.tickIntervalMs !== undefined ? 0 : MIN_TICK_INTERVAL_MS) ||
+    runtime.tickIntervalMs > MAX_TICK_INTERVAL_MS
   ) {
-    throw createError("Simulator tick interval must be between 0 and 3000 ms");
+    throw createError(
+      `Simulator tick interval must be between ${MIN_TICK_INTERVAL_MS} and ${MAX_TICK_INTERVAL_MS} ms`,
+    );
   }
 
   const instance = {

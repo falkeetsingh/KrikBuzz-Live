@@ -1,4 +1,4 @@
-export const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
+export const DEFAULT_GEMINI_MODEL = "gemma-4-26b-a4b-it";
 const MODEL_NAME_PATTERN = /^[A-Za-z0-9._-]+$/;
 const POSITIVE_INTEGER_PATTERN = /^[1-9]\d*$/;
 const GEMINI_API_BASE_URL =
@@ -171,6 +171,7 @@ export async function requestGeminiJson({
   userText,
   responseSchema,
   temperature = 0,
+  maxOutputTokens,
   apiKey,
   model,
   timeoutMs,
@@ -183,6 +184,21 @@ export async function requestGeminiJson({
     timeoutMs,
     defaultTimeoutMs,
   });
+  let validatedMaxOutputTokens;
+  if (maxOutputTokens !== undefined && maxOutputTokens !== "") {
+    const parsedMax =
+      typeof maxOutputTokens === "string" &&
+      POSITIVE_INTEGER_PATTERN.test(maxOutputTokens.trim())
+        ? Number(maxOutputTokens.trim())
+        : maxOutputTokens;
+    if (!Number.isSafeInteger(parsedMax) || parsedMax < 1) {
+      throw createGeminiError("AI service unavailable", {
+        code: "GEMINI_INVALID_CONFIG",
+        transient: false,
+      });
+    }
+    validatedMaxOutputTokens = parsedMax;
+  }
   if (typeof fetchImpl !== "function") {
     throw createGeminiError("AI service unavailable", {
       code: "GEMINI_FETCH_UNAVAILABLE",
@@ -218,6 +234,9 @@ export async function requestGeminiJson({
             temperature,
             responseMimeType: "application/json",
             ...(responseSchema ? { responseSchema } : {}),
+            ...(validatedMaxOutputTokens !== undefined
+              ? { maxOutputTokens: validatedMaxOutputTokens }
+              : {}),
           },
         }),
         signal: controller.signal,

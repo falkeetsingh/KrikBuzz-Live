@@ -78,6 +78,7 @@ describe("HTTP and Socket.IO server lifecycle", () => {
         io: {},
         close: async () => {},
       }),
+      startCommentaryProcessor: async () => ({ stop: async () => {} }),
       startDemoSimulator: async () => () => {},
     });
     controllers.add(controller);
@@ -97,6 +98,7 @@ describe("HTTP and Socket.IO server lifecycle", () => {
         logger,
         recoverDemoMatch: async () => recoveredMatch,
         createSocketServer: () => socket,
+        startCommentaryProcessor: async () => ({ stop: async () => {} }),
         startDemoSimulator: async () => {
           throw new Error("simulator initialization failed");
         },
@@ -117,6 +119,7 @@ describe("HTTP and Socket.IO server lifecycle", () => {
       logger,
       recoverDemoMatch: async () => recoveredMatch,
       createSocketServer: () => ({ io: {}, close }),
+      startCommentaryProcessor: async () => ({ stop: async () => {} }),
       startDemoSimulator: async () => stop,
     });
     controllers.add(controller);

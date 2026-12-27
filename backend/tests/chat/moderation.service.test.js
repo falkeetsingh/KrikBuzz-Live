@@ -52,7 +52,7 @@ describe("moderateChatText", () => {
     expect(fetchImpl).toHaveBeenCalledTimes(1);
     const [url, requestInit] = fetchImpl.mock.calls[0];
     expect(url).toBe(
-      "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent",
+      "https://generativelanguage.googleapis.com/v1beta/models/gemma-4-26b-a4b-it:generateContent",
     );
     expect(url).not.toContain("test-secret-key");
     expect(requestInit.method).toBe("POST");

@@ -1,6 +1,12 @@
 import { afterEach, describe, expect, it, jest } from "@jest/globals";
 import { DEMO_PLAYERS } from "../../prisma/seed.js";
-import { startDemoSimulator } from "../../src/modules/matches/demo-simulator.service.js";
+import {
+  DEFAULT_TICK_INTERVAL_MS,
+  MAX_TICK_INTERVAL_MS,
+  MIN_TICK_INTERVAL_MS,
+  resolveConfiguredTickIntervalMs,
+  startDemoSimulator,
+} from "../../src/modules/matches/demo-simulator.service.js";
 
 const playerRows = DEMO_PLAYERS.map((player, index) => ({
   ...player,
@@ -639,5 +645,39 @@ describe("demo simulator scheduling and lifecycle", () => {
     expect(recordDelivery).toHaveBeenCalledTimes(2);
     expect(runtime.histories.get(recovery.match.id)).toHaveLength(1);
     expect(runtime.histories.get(recovery.match.id)[0].matchSeq).toBe(1n);
+  });
+
+  it("defaults simulator delivery cadence to 2000ms", async () => {
+    jest.useFakeTimers();
+    expect(DEFAULT_TICK_INTERVAL_MS).toBe(2_000);
+    const { recovery } = createRecovery();
+    const runtime = createRuntime(recovery);
+    stopSimulator = await startDemoSimulator(recovery, {
+      ...runtime,
+      random: () => 0.5,
+      logger: { error: jest.fn(), warn: jest.fn() },
+    });
+
+    await jest.advanceTimersByTimeAsync(1_900);
+    expect(runtime.deliveryCalls).toHaveLength(0);
+
+    await jest.advanceTimersByTimeAsync(100);
+    expect(runtime.deliveryCalls).toHaveLength(1);
+  });
+
+  it("validates SIMULATOR_TICK_INTERVAL_MS strictly between 500ms and 3000ms", () => {
+    expect(MIN_TICK_INTERVAL_MS).toBe(500);
+    expect(MAX_TICK_INTERVAL_MS).toBe(3_000);
+    expect(resolveConfiguredTickIntervalMs(undefined)).toBe(2_000);
+    expect(resolveConfiguredTickIntervalMs("")).toBe(2_000);
+    expect(resolveConfiguredTickIntervalMs("500")).toBe(500);
+    expect(resolveConfiguredTickIntervalMs("2000")).toBe(2_000);
+    expect(resolveConfiguredTickIntervalMs("3000")).toBe(3_000);
+
+    for (const invalid of ["0", "-100", "499", "3001", "1500.5", "abc", 0, -1, 499, 3001]) {
+      expect(() => resolveConfiguredTickIntervalMs(invalid)).toThrow(
+        "SIMULATOR_TICK_INTERVAL_MS",
+      );
+    }
   });
 });
